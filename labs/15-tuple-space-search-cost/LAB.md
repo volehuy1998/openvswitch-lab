@@ -223,7 +223,7 @@ $ sudo ovs-ofctl add-flow br-tss "priority=120,udp,tp_dst=53,actions=output:2"
 $ sudo ovs-ofctl add-flow br-tss "priority=0,actions=normal"
 ```
 
-There are four distinct shapes here. Four rules examine only the IP source address (`nw_src`). One examines only the IP destination (`nw_dst`). Two examine an L4 destination port (`tp_dst`), one for TCP and one for UDP. One examines nothing specific, the NORMAL fallback. Confirm the flat list first:
+There are four distinct shapes here. Four rules examine only the IP source address (`nw_src`). One examines only the IP destination (`nw_dst`). Two examine an L4 destination port (`tp_dst`), one for TCP and one for UDP. "L4" is shorthand for Layer 4, the transport layer, which is where TCP and UDP live and where port numbers such as 22 and 53 are carried; `tp_dst` is the transport destination port. One rule examines nothing specific, the NORMAL fallback. Confirm the flat list first:
 
 ```bash
 $ sudo ovs-ofctl --no-names dump-flows br-tss
@@ -601,9 +601,71 @@ Megaflow: recirc_id=0,eth,ip,in_port=1,nw_src=10.0.15.64/26,nw_dst=10.0.15.2,nw_
 Datapath actions: 3
 ```
 
-This time the packet matched `ip,nw_dst=10.0.15.2, priority 250` in subtable 1. Read the `Megaflow:` line and compare it with the first trace. It now names both `nw_src=10.0.15.64/26` and `nw_dst=10.0.15.2`. The `nw_dst` term is the field of the rule that won. The `nw_src` term is the evidence that the walk had to examine subtable 0 first: to rule out subtable 0, it had to look at the packet's source address, and the trie that indexes the source field narrowed the examined range to `10.0.15.64/26` rather than the full address. So the megaflow is wider than the first trace's, and the extra width is the fingerprint of the extra subtable the walk touched. The walk examined subtable 0, found no source match, moved to subtable 1, found the destination match at priority 250, and stopped there because no lower subtable can beat 250.
+This time the packet matched `ip,nw_dst=10.0.15.2, priority 250` in subtable 1. Read the `Megaflow:` line and compare it with the first trace. It now names both `nw_src=10.0.15.64/26` and `nw_dst=10.0.15.2`. The `nw_dst` term is the field of the rule that won. The `nw_src` term is the evidence that the walk had to examine subtable 0 first: to rule out subtable 0, it had to look at the packet's source address.
+
+The source address in that term is written as a prefix, `10.0.15.64/26`, not as the exact address `10.0.15.99` the packet carried. That prefix comes from a trie. A trie is a tree structure, one branch per bit of the address, that lets the classifier reason about address prefixes without examining every source rule one at a time. Open vSwitch builds one of these tries for the IPv4 source field and one for the IPv4 destination field on every table automatically; you do not configure anything to get them. The default set is defined at `ofproto/ofproto.c:81` as `{ MFF_IPV4_DST, MFF_IPV4_SRC }` and installed on each table at `ofproto/ofproto.c:9158`. Its effect here is exactly the `/26`: to decide that no source rule in subtable 0 matched `10.0.15.99`, the walk did not need to pin down all 32 bits of the source address, only enough of the leading bits to fall outside the addresses the source rules cover, which the trie determined was the first 26 bits. So the megaflow records `nw_src=10.0.15.64/26`, the range the answer actually depended on, rather than the single exact address. The megaflow is therefore wider than the first trace's, and the extra width is the fingerprint of the extra subtable the walk touched. The walk examined subtable 0, found no source match, moved to subtable 1, found the destination match at priority 250, and stopped there because no lower subtable can beat 250.
 
 Together the two traces show the whole of Step G. When the answer is high priority and early, the walk stops fast and the megaflow is narrow. When the top subtables miss, the walk examines them, moves down, and the megaflow records every subtable it had to touch on the way to the winner.
+
+---
+
+## Step H: prove the `/26` is the trie, by turning the trie off
+
+The claim that the `/26` in the second trace comes from the source trie is worth proving rather than taking on trust. The trie can be turned off for a table, and when it is, the megaflow term for the source address should widen from a prefix to the full exact address. If it does, the trie was what produced the prefix.
+
+The trie on the IPv4 source and destination fields is on by default, as Step G explained. To turn it off for table 0, attach a `Flow_Table` record whose `prefixes` column is the single value `none`. The literal string `none` is the switch that disables prefix tracking for that table. Note that an empty list is not the same thing: an empty `prefixes` list falls back to the default, which leaves the tries on. Only `none` disables them (`vswitchd/bridge.c:4073`).
+
+```bash
+$ sudo ovs-vsctl -- --id=@ft create Flow_Table name=table0 prefixes=none -- set Bridge br-tss flow_tables:0=@ft
+3cb44263-24da-44a7-aca9-71a7b7c182f5
+```
+
+The command prints the UUID of the new `Flow_Table` record. Confirm the column took the value:
+
+```bash
+$ sudo ovs-vsctl get Flow_Table table0 prefixes
+[none]
+```
+
+The daemon logs the reconfiguration, naming the table and the fact that prefix lookup is now off. This INFO line is written only when a table is set to a non-default prefix configuration, so seeing it is itself confirmation that the `none` setting was applied:
+
+```bash
+$ sudo grep "br-tss table 0: Prefix lookup" /var/log/openvswitch/ovs-vswitchd.log
+2026-07-06T12:04:56.348Z|00045|bridge|INFO|bridge br-tss table 0: Prefix lookup with: none.
+```
+
+Now run the exact same trace as the second trace in Step G, the packet whose source is 10.0.15.99:
+
+```bash
+$ sudo ovs-appctl ofproto/trace br-tss "in_port=1,eth_src=00:00:10:00:15:aa,eth_dst=00:00:10:00:15:02,dl_type=0x0800,nw_src=10.0.15.99,nw_dst=10.0.15.2,nw_proto=1"
+Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:10:00:15:aa,dl_dst=00:00:10:00:15:02,nw_src=10.0.15.99,nw_dst=10.0.15.2,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,icmp_type=0,icmp_code=0
+
+bridge("br-tss")
+----------------
+ 0. ip,nw_dst=10.0.15.2, priority 250
+    output:2
+
+Final flow: unchanged
+Megaflow: recirc_id=0,eth,ip,in_port=1,nw_src=10.0.15.99,nw_dst=10.0.15.2,nw_frag=no
+Datapath actions: 3
+```
+
+Compare the `Megaflow:` line with Step G's second trace. The rule that won is the same, `ip,nw_dst=10.0.15.2, priority 250`, and the datapath action is the same. Only the source term changed: it was `nw_src=10.0.15.64/26` with the trie on, and it is now `nw_src=10.0.15.99`, the full exact address, with the trie off. Without the trie, ruling out the source subtable cost the walk every bit of the source address; with the trie, it cost only the 26 leading bits. That difference is the trie, isolated and measured.
+
+Turn the trie back on so the rest of the lab runs against the default configuration. Removing the reference to the `Flow_Table` record restores the default, which is the tries on the source and destination fields:
+
+```bash
+$ sudo ovs-vsctl remove Bridge br-tss flow_tables 0
+```
+
+Restoring the default produces no log line, because the INFO message above is written only for non-default settings. To confirm the trie is back, re-run the same trace and check that the source term has returned to the `/26` prefix:
+
+```bash
+$ sudo ovs-appctl ofproto/trace br-tss "in_port=1,eth_src=00:00:10:00:15:aa,eth_dst=00:00:10:00:15:02,dl_type=0x0800,nw_src=10.0.15.99,nw_dst=10.0.15.2,nw_proto=1"
+Megaflow: recirc_id=0,eth,ip,in_port=1,nw_src=10.0.15.64/26,nw_dst=10.0.15.2,nw_frag=no
+```
+
+The source term is `nw_src=10.0.15.64/26` again, so the trie is back on. The `del-br` in the teardown below removes the bridge's reference to the `table0` record, and Open vSwitch garbage collects the now unreferenced `Flow_Table` record automatically, so no separate cleanup of it is needed.
 
 ---
 
