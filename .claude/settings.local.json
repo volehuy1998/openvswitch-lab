@@ -1,0 +1,16 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(sudo /usr/share/openvswitch/scripts/ovs-ctl start)",
+      "Bash(ovs-vsctl --version)",
+      "Bash(ovs-vsctl show *)",
+      "Bash(sudo ovs-vsctl show)",
+      "Bash(sudo ovs-appctl version)",
+      "Bash(sudo ovs-appctl list-commands)"
+    ]
+  },
+  "enabledMcpjsonServers": [
+    "gsd-workflow",
+    "gsd-browser"
+  ]
+}
