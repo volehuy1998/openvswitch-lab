@@ -4,7 +4,7 @@ This lab is the first of a short arc on connection tracking, usually written `co
 
 By the end you will have hand written an OpenFlow pipeline that lets host A open a connection to host B, automatically lets B's replies come back, and refuses any connection that B tries to open on its own. That single behavior, "replies are allowed but unsolicited traffic is not," is the whole point of a stateful firewall, and you will see it decided packet by packet from live counters, from the conntrack table, and from the datapath cache.
 
-Everything below is a live capture from the switch on this machine at OVS 2.17.9. Source citations point into the OVS source tree checked out at tag v2.17.9. Paths are given relative to the tree, for example `lib/packets.h:903`.
+Everything below is a live capture from the switch on this machine at OVS 2.17.9. Source citations point into the OVS source tree checked out at tag v2.17.9. Paths are given relative to the tree, for example `lib/packets.h:904`.
 
 This lab builds directly on Lab 17. In Lab 17 you learned that an OpenFlow switch is a numbered sequence of tables and that `resubmit` moves a packet from one table to another and comes back. Every pipeline in this lab is written with `resubmit`, so if the word is not yet automatic for you, read Lab 17 first.
 
@@ -41,7 +41,7 @@ Hold that sentence in your head. Look up, inspect, then commit only the new and 
 
 When `ct()` looks a packet up, the answer it attaches is a set of connection state bits in a field called `ct_state`. You will read these bits in every experiment, so it is worth seeing their exact definition rather than trusting a table someone typed from memory.
 
-The bits are defined by a macro in `lib/packets.h`, starting at `lib/packets.h:903`:
+The bits are defined by a macro in `lib/packets.h`, starting at `lib/packets.h:904`:
 
 ```c
 /* Connection states.
@@ -712,6 +712,14 @@ ofproto_dpif_xlate   OFF        ERR        DBG
 
 The file column now reads `DBG` for all three modules.
 
+Raising the level is necessary but not sufficient, and skipping the next step is the most common reason this experiment appears to fail. The `dpif` module sends all of its DBG output through a single shared rate limiter, and that output includes the routine port and statistics bookkeeping the revalidator threads emit several times a second. That steady background chatter draws from the same token bucket as the flow installs and upcall dumps you are trying to see, and it can empty the bucket before your packet ever arrives. When that happens the switch discards the very lines you want and writes a terse `Dropped N log messages in last M seconds ... due to excessive rate` in their place, so a correctly leveled capture can still come back empty. Turn the rate limiter off for the `dpif` module so that every install and every upcall is written no matter how much bookkeeping surrounds it:
+
+```bash
+$ sudo ovs-appctl vlog/disable-rate-limit dpif
+```
+
+The shared limiter and the exact source line that declares it are examined in the second of the three limits at the end of this experiment. For now it is enough to know that without this command the capture below is unreliable, and with it the four flow installs appear every single time.
+
 ### One ping, seen from the inside
 
 The topology and the full firewall pipeline from Experiment 4 are still in place. Flush the connection table and the datapath cache so the next packet is guaranteed to miss the kernel and generate an upcall, record how many lines the log holds right now, then send a single ping from A to B.
@@ -722,35 +730,35 @@ $ sudo ovs-appctl dpctl/del-flows
 $ before=$(sudo wc -l /var/log/openvswitch/ovs-vswitchd.log | awk '{print $1}')
 $ sudo ip netns exec ns-a ping -c1 -W1 10.0.0.20 >/dev/null 2>&1
 $ sudo wc -l /var/log/openvswitch/ovs-vswitchd.log | awk -v n="$before" '{print $1 - n, "new lines"}'
-38 new lines
+59 new lines
 ```
 
-One ping produced thirty-eight new log lines. Most are bookkeeping: port dumps, statistics queries, and revalidator sweeps that run continuously. The lines that matter are the four flow installs, each of which is the daemon writing one megaflow into the kernel. Pull just those with a filter on the `put[create]` operation:
+One ping produced fifty-nine new log lines, and the exact count varies from run to run because it is dominated by the revalidator sweeps, port dumps, and statistics queries that run continuously in the background, which the rate limiter is no longer trimming now that you disabled it. Only four of those lines matter, each of which is the daemon writing one megaflow into the kernel. Pull just those with a filter on the `put[create]` operation:
 
 ```bash
 $ sudo awk -v n="$before" 'NR>n' /var/log/openvswitch/ovs-vswitchd.log | grep "put\[create\]"
-2026-07-19T17:05:41.517Z|00009|dpif(handler3)|DBG|system@ovs-system: put[create] ufid:32fb78a9-c5e1-4645-9656-d6fa9ca12625 recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(zone=1),recirc(0x3)
-2026-07-19T17:05:41.517Z|00008|dpif(handler4)|DBG|system@ovs-system: put[create] ufid:fbc9ccbc-7320-4fdf-9768-c1d649bda408 recirc_id(0x3),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0x21/0x23),ct_zone(0x1/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(commit,zone=1),3
-2026-07-19T17:05:41.517Z|00009|dpif(handler2)|DBG|system@ovs-system: put[create] ufid:d58efe0c-2749-48b0-8718-929721944bd6 recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(3),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:ct(zone=1),recirc(0x4)
-2026-07-19T17:05:41.517Z|00011|dpif(handler4)|DBG|system@ovs-system: put[create] ufid:ce0d07ea-ced8-4cf9-b462-719db73ea5a9 recirc_id(0x4),dp_hash(0/0),skb_priority(0/0),in_port(3),skb_mark(0/0),ct_state(0x2a/0x22),ct_zone(0x1/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:2
+2026-07-19T17:49:53.992Z|00011|dpif(handler14)|DBG|system@ovs-system: put[create] ufid:8eb21fb5-b6d0-4a0d-8c31-82d57f1bd5c8 recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(zone=1),recirc(0xf)
+2026-07-19T17:49:53.992Z|00006|dpif(handler15)|DBG|system@ovs-system: put[create] ufid:9cc7b159-b0b2-4ab6-950b-f013bfd14fc4 recirc_id(0xf),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0x21/0x23),ct_zone(0x1/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(commit,zone=1),3
+2026-07-19T17:49:53.992Z|00014|dpif(handler14)|DBG|system@ovs-system: put[create] ufid:7d62f8ec-41fd-4fc8-93a3-4c4c08d6ea3d recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(3),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:ct(zone=1),recirc(0x10)
+2026-07-19T17:49:53.992Z|00009|dpif(handler15)|DBG|system@ovs-system: put[create] ufid:d2856817-65e5-4b48-ab2f-45b3977b1ed5 recirc_id(0x10),dp_hash(0/0),skb_priority(0/0),in_port(3),skb_mark(0/0),ct_state(0x2a/0x22),ct_zone(0x1/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:2
 ```
 
 These four lines are the megaflows from Experiment 10 being born, one at a time, and they arrive in the exact order the packets forced them. Read them against the `ct_state` bit table from the top of the lab:
 
-- Line one installs A's pre conntrack flow. Its match is `ct_state(0/0x20)`, untracked, in `in_port(2)` which is A's datapath port. Its action is `ct(zone=1),recirc(0x3)`. This is A's echo request arriving with no cache entry, so the daemon builds the flow that sends it through conntrack and resumes at continuation `0x3`.
-- Line two installs A's post conntrack flow, at `recirc_id(0x3)`. Its match is `ct_state(0x21/0x23)`, which is `+trk+new`, and its action is `ct(commit,zone=1),3`: commit the connection and output to datapath port 3, which is B. This is the request coming back from the conntrack lookup as a new connection and being committed.
-- Line three installs B's reply pre conntrack flow, at `in_port(3)`, again untracked, again sending the packet through conntrack, this time resuming at `0x4`.
-- Line four installs B's reply post conntrack flow, at `recirc_id(0x4)`. Its match is `ct_state(0x2a/0x22)`. That value `0x2a` is `0x20 | 0x08 | 0x02`, which is `+trk+rpl+est`: tracked, reply direction, established. Its action is a bare `2`, output to A's port with no commit. This is exactly the reply you traced by hand in Experiment 8, now captured as a real kernel install, and the `+rpl` bit is present in it.
+- Line one installs A's pre conntrack flow. Its match is `ct_state(0/0x20)`, untracked, in `in_port(2)` which is A's datapath port. Its action is `ct(zone=1),recirc(0xf)`. This is A's echo request arriving with no cache entry, so the daemon builds the flow that sends it through conntrack and resumes at continuation `0xf`.
+- Line two installs A's post conntrack flow, at `recirc_id(0xf)`. Its match is `ct_state(0x21/0x23)`, which is `+trk+new`, and its action is `ct(commit,zone=1),3`: commit the connection and output to datapath port 3, which is B. This is the request coming back from the conntrack lookup as a new connection and being committed.
+- Line three installs B's reply pre conntrack flow, at `in_port(3)`, again untracked, again sending the packet through conntrack, this time resuming at `0x10`.
+- Line four installs B's reply post conntrack flow, at `recirc_id(0x10)`. Its match is `ct_state(0x2a/0x22)`. That value `0x2a` is `0x20 | 0x08 | 0x02`, which is `+trk+rpl+est`: tracked, reply direction, established. Its action is a bare `2`, output to A's port with no commit. This is exactly the reply you traced by hand in Experiment 8, now captured as a real kernel install, and the `+rpl` bit is present in it.
 
-The recirculation identifiers here are `0x3` and `0x4`, where Experiment 10 saw `0xc` and `0xd`. That difference is the point the whole lab has been making: the kernel allocates these numbers, they are not yours to choose, and they vary from run to run. What does not vary is the structure: one pre conntrack flow and one post conntrack flow per direction, split by `ct_state`.
+The recirculation identifiers here are `0xf` and `0x10`, where Experiment 10 saw `0xc` and `0xd`. That difference is the point the whole lab has been making: the kernel allocates these numbers, they are not yours to choose, and they vary from run to run. What does not vary is the structure: one pre conntrack flow and one post conntrack flow per direction, split by `ct_state`.
 
-Notice also that the four lines carry three different handler thread names, `handler2`, `handler3`, and `handler4`, and that their per thread sequence numbers interleave. Upcalls are processed by a pool of handler threads in parallel, so the order of sequence numbers across threads is not meaningful. What matters is the causal order within a flow, which the `recirc_id` values make unambiguous.
+Notice also that the four lines carry two different handler thread names, `handler14` and `handler15`, and that their per thread sequence numbers interleave. Upcalls are processed by a pool of handler threads in parallel, so the order of sequence numbers across threads is not meaningful. What matters is the causal order within a flow, which the `recirc_id` values make unambiguous.
 
 One more line is worth seeing, because it answers a question Lab 11 raised: what happens to the very packet that missed? It is not dropped while the flow is built. The daemon executes the translated actions on it directly. Filter for the commit execution:
 
 ```bash
 $ sudo awk -v n="$before" 'NR>n' /var/log/openvswitch/ovs-vswitchd.log | grep -A1 "execute ct(commit"
-2026-07-19T17:05:41.517Z|00009|dpif(handler4)|DBG|system@ovs-system: execute ct(commit,zone=1),3 on packet icmp,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0 icmp_csum:c25b
+2026-07-19T17:49:53.992Z|00007|dpif(handler15)|DBG|system@ovs-system: execute ct(commit,zone=1),3 on packet icmp,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0 icmp_csum:142a
  with metadata skb_priority(0),skb_mark(0),ct_state(0x21),ct_zone(0x1),ct_tuple4(src=10.0.0.10,dst=10.0.0.20,proto=1,tp_src=8,tp_dst=0),in_port(2) mtu 0
 ```
 
@@ -760,9 +768,9 @@ To see the upcall itself, filter for the `miss upcall:` message, which prints th
 
 ```bash
 $ sudo awk -v n="$before" 'NR>n' /var/log/openvswitch/ovs-vswitchd.log | grep -A2 "miss upcall" | head -3
-2026-07-19T17:05:41.517Z|00001|dpif(handler3)|DBG|system@ovs-system: miss upcall:
+2026-07-19T17:49:53.992Z|00003|dpif(handler14)|DBG|system@ovs-system: miss upcall:
 recirc_id(0),dp_hash(0),skb_priority(0),in_port(2),skb_mark(0),ct_state(0),ct_zone(0),ct_mark(0),ct_label(0),eth(src=00:00:00:00:00:0a,dst=00:00:00:00:00:0b),eth_type(0x0800),ipv4(src=10.0.0.10,dst=10.0.0.20,proto=1,tos=0,ttl=64,frag=no),icmp(type=8,code=0)
-icmp,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0 icmp_csum:c25b
+icmp,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0 icmp_csum:142a
 ```
 
 This is the packet the kernel could not match, printed with its complete flow key on the second line and its parsed header on the third. It is A's echo request, `recirc_id(0)`, untracked, and it is what triggered the install in the first `put[create]` line above. That `miss upcall:` text is emitted in `lib/dpif.c`, at `lib/dpif.c:1571`.
@@ -789,7 +797,7 @@ Second, even the upcalls you do see are rate limited, so under load the log is n
 static struct vlog_rate_limit dpmsg_rl = VLOG_RATE_LIMIT_INIT(600, 600);
 ```
 
-and the upcall dump checks it at `lib/dpif.c:1562` before printing. The two numbers are the burst size and the sustained rate: 600 messages, then 600 per second. When a burst of new connections empties the bucket, OVS prints a single line of the form `Dropped N log messages in last M seconds ... due to excessive rate` in place of the entries it discarded. The one ping here stayed far under the limit, which is why all four installs appeared, but on a box taking thousands of new connections a second you will see that "Dropped" line and you must not treat the log as having shown you every upcall.
+and the upcall dump checks it at `lib/dpif.c:1562` before printing. In the macro `VLOG_RATE_LIMIT_INIT(RATE, BURST)` the first number is the sustained rate and the second is the burst size, so this limiter permits a burst of 600 messages and 600 per second after that. The number that matters more than the value, though, is that there is only one bucket, and it is shared by every DBG message the `dpif` module emits, not just upcalls and installs. The routine `port_dump` and `get_stats` bookkeeping the revalidator runs several times a second draws from the same bucket. That is why the capture earlier in this experiment began by turning the limiter off with `vlog/disable-rate-limit dpif`: without that step the background bookkeeping can empty the bucket on its own, and when it does the switch prints a single line of the form `Dropped N log messages in last M seconds ... due to excessive rate` in place of the install and upcall lines it discarded, so a capture of a single ping can come back with all four of the lines you wanted missing. The same failure happens for a different reason on a box taking thousands of new connections a second: there the upcalls themselves overflow the bucket. In both cases the `Dropped` line is your warning that the log did not show you every upcall, and you must not read it as a complete audit.
 
 Third, the kernel is a blind spot for conntrack state. Throughout this lab the connection tracking itself runs inside the Linux kernel's `nf_conntrack` module, not inside `ovs-vswitchd`. The debug log shows the OpenFlow action `ct(zone=1)` being composed and the megaflow being installed, but the internal TCP state transitions of a connection, `SYN_SENT` to `ESTABLISHED` to `TIME_WAIT`, never appear here. To watch those you read the connection table with `dpctl/dump-conntrack`, exactly as you did in Experiments 6 and 7. The division of labor is clean: the debug log narrates the switch's decisions, and the conntrack table narrates the connection's life.
 
@@ -801,7 +809,7 @@ vlog levels are runtime state. They are held in the daemon's memory and are not 
 $ sudo ovs-appctl vlog/set dpif:file:info
 ```
 
-Leaving the three modules at `dbg` for the rest of this arc is harmless and useful, since Labs 19 through 21 all benefit from the same window onto the upcall path. Just remember, after any daemon restart, to enable it again.
+Leaving the three modules at `dbg` for the rest of this arc is harmless and useful, since Labs 19 through 21 all benefit from the same window onto the upcall path. The `vlog/disable-rate-limit dpif` setting is runtime state in exactly the same way, and it too is forgotten on a daemon restart. Just remember, after any daemon restart, to re-run both the three `vlog/set ...:file:dbg` commands and `vlog/disable-rate-limit dpif`.
 
 ---
 
