@@ -14,9 +14,11 @@ Everything below is a live capture taken on two machines running Open vSwitch 2.
 
 Two ideas from your Cisco background carry almost the entire weight of this lab: the overlay versus underlay split, and the distributed firewall.
 
-The overlay and underlay split you already know from GRE, DMVPN, and MPLS L3VPN. When you build a GRE tunnel between two routers, the tunnel is a point to point association between two routable IP addresses. The traffic riding inside the tunnel, the customer's packets, is the overlay. The network that carries the encapsulated tunnel packets from one endpoint to the other is the underlay. The tunnel does not care what the underlay is. It does a route lookup for the tunnel destination, wraps the customer packet in an outer header, and sends it. The two endpoints could be across a continent or in the same rack. Geneve is the same idea with a different encapsulation. It wraps the inner Ethernet frame in an outer UDP packet on destination port 6081, and it carries a 24 bit virtual network identifier, the VNI, so that one tunnel can carry many isolated overlays. In OVS the VNI is called the tunnel key.
+The overlay and underlay split you already know from GRE, DMVPN, and MPLS L3VPN. When you build a GRE tunnel between two routers, the tunnel is a point to point association between two routable IP addresses. The traffic riding inside the tunnel, the customer's packets, is the overlay. The network that carries the encapsulated tunnel packets from one endpoint to the other is the underlay. The tunnel does not care what the underlay is. It does a route lookup for the tunnel destination, wraps the customer packet in an outer header, and sends it. The two endpoints could be across a continent or in the same rack. Geneve, which stands for Generic Network Virtualization Encapsulation, is the same idea with a different encapsulation. It wraps the inner Ethernet frame in an outer UDP packet on destination port 6081, and it carries a 24 bit virtual network identifier, the VNI, so that one tunnel can carry many isolated overlays. The word encapsulation, often shortened to encap, just means wrapping the original frame inside an outer header for transport; the reverse, stripping that outer header back off at the far end, is decapsulation, or decap. In OVS the VNI is called the tunnel key, and you will see the very same value under three different names as it travels: `key=42` when you configure the port, `vni 0x2a` on the wire in a packet capture, and `tun_id=0x2a` inside the switch's own datapath actions. They are all the number 42.
 
 The distributed firewall is the second idea. On a Cisco campus you might place an ASA at each site, and each ASA independently enforces the security policy for the hosts behind it. A connection that crosses two sites is inspected twice, once by each firewall, and each firewall keeps its own state table entry for that connection. A cloud platform does exactly this, except the firewall is not a separate appliance. It is the conntrack engine on each hypervisor, enforcing the security group of the virtual machine that hypervisor happens to host. A connection between two virtual machines on two hypervisors is tracked twice, once in a zone on each host. This lab builds precisely that: two hosts, each running the conntrack firewall for its own local virtual machine, in its own zone.
+
+Two words from that paragraph need pinning down, because both mean something different here than a Cisco engineer expects. First, chassis. In cloud networking a chassis is not a hardware switch enclosure like a Catalyst 6500; it is simply one machine that runs the virtual switch, that is, one hypervisor host. This lab has two chassis because it has two physical hosts, each running its own copy of Open vSwitch. When you read "Chassis A," read "host A." Second, Security Group. A Security Group is a per virtual machine stateful firewall policy: a small list of permit rules bound to one VM's port, default deny for everything else, with return traffic allowed automatically because it is stateful. It is the cloud equivalent of an ACL or an ASA rule set attached to a single interface, except it follows the virtual machine and is enforced on whichever host that VM runs on. When this lab says host B opens inbound TCP port 80, that is B's Security Group in action; when it says B may not initiate toward A, that is A's Security Group refusing an unsolicited inbound connection.
 
 One more mapping ties the conntrack zone to something you know. A zone is to the connection table what a VRF is to the routing table: a name that keeps two otherwise identical entries from colliding in one shared instance. Lab 19 established this on one host with two zones. Here the two zones live on two different hosts, which is the natural place for them.
 
@@ -28,7 +30,9 @@ The design document this lab replaces described an OpenStack deployment using OV
 
 In an OVN deployment, a control plane process called `ovn-northd` compiles the tenant's Security Groups into logical flows, and a per host agent called `ovn-controller` compiles those logical flows into the OpenFlow rules that this lab writes directly. OVN assigns each logical switch a datapath key, carries it in the OpenFlow `metadata` field, and uses that same value as the Geneve VNI on the wire. It assigns each virtual machine port a key carried in registers `reg14` and `reg15`. It allocates a conntrack zone per virtual machine per host. When a packet crosses the tunnel, the receiving host reads the tunnel metadata and resumes the logical pipeline rather than starting over.
 
-You are going to write the OpenFlow rules that `ovn-controller` would have written, pick the metadata and register values it would have picked, choose the zone numbers, and configure the Geneve tunnel. The whole point is that after this lab, when you read the flows OVN installs on a real `br-int`, you will recognize every construct, because you built each one yourself.
+You are going to write the OpenFlow rules that `ovn-controller` would have written, pick the register values it would have picked, choose the zone numbers, and configure the Geneve tunnel. The whole point is that after this lab, when you read the flows OVN installs on a real `br-int`, you will recognize every construct, because you built each one yourself.
+
+One simplification is worth flagging so it does not confuse you when you read the captures. OVN carries the logical datapath identity in the OpenFlow `metadata` field and separately sets the Geneve VNI. This lab collapses that: it carries the tenant identity only as the Geneve tunnel key (VNI 42), and it does not use the `metadata` field at all. You practised the `metadata` field on its own in Lab 19, so there is no need to repeat it here, and leaving it out keeps the pipeline shorter. If you go looking for `metadata` in this lab's flow dumps, you will not find it, and that is deliberate; the tenant identifier lives in the tunnel key instead.
 
 The concrete values used throughout this lab are chosen to match the design document so the mapping is exact:
 
@@ -156,7 +160,26 @@ $ modinfo -F filename geneve
 /lib/modules/5.15.0-185-generic/kernel/drivers/net/geneve.ko
 ```
 
-The Geneve driver is present on both hosts, at slightly different kernel patch levels, which does not matter for this lab. The `openvswitch` and `nf_conntrack` modules are already loaded because the daemon is running and the earlier labs exercised conntrack. The machine is ready.
+The Geneve driver is present on both hosts, at slightly different kernel patch levels, which does not matter for this lab. The `openvswitch` and `nf_conntrack` modules are already loaded because the daemon is running and the earlier labs exercised conntrack. Confirm that on Chassis B with `lsmod`, filtered to the modules this lab depends on:
+
+```bash
+$ lsmod | grep -E 'geneve|openvswitch|nf_conntrack|nf_nat'
+geneve                 45056  0
+ip6_udp_tunnel         16384  1 geneve
+udp_tunnel             20480  1 geneve
+nf_conntrack_netlink    49152  0
+nfnetlink              20480  3 nfnetlink_cttimeout,nf_conntrack_netlink
+openvswitch           176128  4
+nsh                    16384  1 openvswitch
+nf_conncount           24576  1 openvswitch
+nf_nat                 49152  1 openvswitch
+nf_conntrack          172032  5 nf_nat,nfnetlink_cttimeout,openvswitch,nf_conntrack_netlink,nf_conncount
+nf_defrag_ipv6         24576  2 nf_conntrack,openvswitch
+nf_defrag_ipv4         16384  1 nf_conntrack
+libcrc32c              16384  5 nf_conntrack,nf_nat,openvswitch,btrfs,raid456
+```
+
+The `openvswitch` module is loaded and the `nf_conntrack` module sits underneath it, which is the connection tracking engine this whole arc has been driving. The `geneve` line reads `0` in its last column, meaning zero tunnels are using it yet; it will still be zero until you create the first Geneve port later in this lab. The machine is ready.
 
 The one operational note that matters for this lab: SSH to Chassis A runs on the management interface `ens33` (192.168.1.250), deliberately kept off the tunnel underlay `ens36`. If the control channel and the tunnel shared one wire, a mistake in the overlay pipeline could sever the very connection used to fix it. Keeping management and tunnel on separate interfaces is the same discipline as keeping an out of band management VLAN on a physical switch.
 
@@ -377,6 +400,8 @@ The tunnel works and carries the overlay. From here on, every experiment layers 
 
 Now replace the naive cross connect with the real firewall. The design is the Lab 18 stateful pipeline, split across two hosts, with each host tracking connections in its own zone. Each host runs four logical stages: table 0 records which side a packet came from into `reg14`, table 10 runs the conntrack lookup in the host's zone, table 20 is the policy, and table 30 does the final forwarding by destination MAC.
 
+Because this is the capstone, it uses four notations from earlier labs at once, and it is worth gathering them in one place before you read the rules, so no single line is a puzzle. First, `load:0x1->NXM_NX_REG14[]` writes the value `1` into register 14. `reg14` is the friendly name of that register, one of sixteen scratch-pad fields that ride along with a packet; `NXM_NX_REG14` is its formal OpenFlow field name, which is the spelling a `load` action requires, and the empty brackets `[]` mean "the whole field." So `load:0x1->NXM_NX_REG14[]` and the phrase "load 1 into reg14" describe the same action. Second, `resubmit(,10)` sends the packet to table 10 to keep matching and then returns, the pipeline's function call from Lab 17. Third, `ct(table=20,zone=1001)` runs the conntrack lookup and resumes the pipeline at table 20, and `ct(commit,zone=1001)` records the connection, both from Lab 18. Fourth, the `ct_state` tokens: `+trk` means the packet has been through `ct()` and its state bits are valid, `-trk` means it has not; `+new` is the first packet of a connection conntrack has not seen before; `+est` is a packet of a connection conntrack already knows; `+inv` is a packet conntrack could not place; and `+rpl`, which appears later, marks a packet travelling in the reply direction. A leading `+` means "this bit must be set" and a leading `-` means "this bit must be clear," so `ct_state=+new+trk` matches a tracked, new packet and `ct_state=-trk` matches an untracked one. Lab 18 develops every one of these from first principles; this recap is only so the pipeline below reads without a detour.
+
 The asymmetry between the two hosts is the entire security policy. Chassis A hosts the client, VM-A, so its policy permits VM-A to open connections outbound and lets replies back, but opens nothing inbound. Chassis B hosts the web server, VM-B, so its policy additionally opens the specific inbound services the server offers, TCP port 80 and ICMP, to traffic arriving from the tunnel.
 
 Install the Chassis A pipeline, zone 1001:
@@ -449,6 +474,8 @@ NXST_FLOW reply (xid=0x4):
  cookie=0x0, duration=0.008s, table=30, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip,dl_dst=00:00:00:00:00:0a actions=output:10
 ```
 
+One small thing in the readback can look like a typo but is not. You typed the web-server rule with `tcp_dst=80`, and the dump prints it back as `tp_dst=80`. OVS accepts several friendly spellings for the transport destination port on input (`tcp_dst`, `udp_dst`) and normalizes them all to the generic `tp_dst` (transport port, destination) when it stores and displays the rule. It is the same field under a canonical name, not a changed rule.
+
 Compare the two policy tables side by side, because their difference is the security policy expressed in flows.
 
 Both hosts share three rules in table 20. Priority 120 allows any packet that conntrack already knows, `+est+trk`, regardless of direction; this is the rule that carries replies. Priority 110 commits and allows a brand new connection that arrived from the local virtual machine, `+new+trk,reg14=0x1`; this lets each host's own virtual machine originate outbound. Priority 100 drops invalid packets, and priority 10 drops everything else.
@@ -456,6 +483,8 @@ Both hosts share three rules in table 20. Priority 120 allows any packet that co
 Chassis B has two extra rules that Chassis A does not, at priorities 116 and 115. These open inbound services from the tunnel side, `reg14=0x2`: priority 116 commits a new TCP connection whose destination port is 80, and priority 115 commits a new ICMP flow. These two rules are the web server's security group. They are the only reason a connection that VM-A opens can be committed at Chassis B and thus delivered to VM-B. Chassis A has no such inbound-opening rules, which is precisely why VM-B cannot open a connection to VM-A: when B's unsolicited packet reaches Chassis A over the tunnel it arrives as `reg14=0x2,+new`, and there is no rule at Chassis A that commits a new connection from the tunnel, so it falls to the default drop.
 
 The firewall is not written as a set of denies. It is written as a small set of permits, and everything not permitted falls to the default drop. The absence of an inbound-open rule on Chassis A is the wall that protects VM-A.
+
+One more difference between the two hosts is easy to misread, so name it directly: table 30, the final forwarding table, looks like it has the same two rules on both hosts but sends them to opposite ports. On Chassis A, the rule for `dl_dst=00:00:00:00:00:0b` (VM-B's MAC) outputs to port 10, the tunnel, while the rule for `dl_dst=00:00:00:00:00:0a` (VM-A's MAC) outputs to port 1, the local VM. On Chassis B the two are flipped: VM-B's MAC goes to port 1 and VM-A's MAC goes to port 10. This is not a mistake, it is the whole point of a distributed switch. Each host forwards a packet destined for its own local VM straight to the local port, and a packet destined for the remote VM out the tunnel toward the other host. VM-B is local on Chassis B and remote on Chassis A, so its MAC forwards to the local port on B and to the tunnel on A, and VM-A's MAC does the mirror. Table 30 is simply each host answering the question "is this destination mine, or does it live across the tunnel?" and the two hosts answer it oppositely because the two VMs live on opposite hosts.
 
 ---
 
@@ -641,7 +670,7 @@ The asymmetry between the two hosts, one that opens inbound services and one tha
 
 ## Experiment 7: the freeze and the tunnel, in an ofproto trace
 
-Before looking at the datapath cache, use `ofproto/trace` on Chassis A to see how the pipeline composes the tunnel output for VM-A's request. The trace walks a hypothetical packet through the tables and shows both the conntrack recirculation you know from the earlier labs and the tunnel action that is new here.
+Before looking at the datapath cache, use `ofproto/trace` on Chassis A to see how the pipeline composes the tunnel output for VM-A's request. The trace walks a hypothetical packet through the tables and shows both the conntrack recirculation you know from the earlier labs and the tunnel action that is new here. The `-generate` flag, as Lab 18 explained, tells the trace to run the conntrack side trip and resume with a filled-in `ct_state` rather than stopping at the lookup; here it resumes with the default `new|trk`, which is correct because a fresh request really is a new connection. Bear in mind the limit from Lab 18: `-generate` does not consult connections actually committed in the table, it always resumes new and tracked, so it is the right tool for showing pipeline structure but not for proving established behavior. That is why the established and reply results in this lab come from live traffic and the connection table, not from traces.
 
 ```bash
 $ sudo ovs-appctl ofproto/trace br-int "in_port=1,eth_src=00:00:00:00:00:0a,eth_dst=00:00:00:00:00:0b,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.20,icmp_type=8" -generate
@@ -690,6 +719,8 @@ Read the two passes. The first pass ends exactly as in Lab 18: the `ct` action c
 
 The second pass, after the recirculation, is where the tunnel appears. The packet resumes at table 20 carrying `ct_state=new|trk` and `reg14=0x1`, matches the priority 110 rule, commits the connection in zone 1001, then reaches table 30, matches the destination MAC of VM-B, and outputs to port 10. The trace annotates that output with `output to kernel tunnel`, which is the translator recognizing that port 10 is a Geneve port on the kernel datapath. The resulting datapath actions on the last line are the whole story of an egress packet: `ct(commit,zone=1001),set(tunnel(tun_id=0x2a,dst=10.99.99.249,ttl=64,tp_dst=6081,flags(df|key))),3`. Commit the connection, set the tunnel metadata with key 0x2a toward the remote underlay address, and output to datapath port 3, the Geneve device.
 
+The `set(tunnel(...))` action carries several fields, and one of them, `flags(...)`, is a compact list of switches on the tunnel header that is easy to skip past but worth reading once. `tun_id=0x2a` is the tunnel key, the VNI, the same 42 you configured. `dst=10.99.99.249` is the remote underlay address the encapsulated packet is sent to, and `tp_dst=6081` is the destination UDP port, the standard Geneve port. `ttl=64` is the time-to-live written into the outer IP header. The `flags(df|key)` part lists two boolean flags separated by a vertical bar, both turned on here: `df` means the outer IP header will carry the Don't Fragment bit, so the underlay must deliver the encapsulated packet whole rather than splitting it, and `key` means the tunnel actually carries a key, that is, the VNI `tun_id` is present in the header rather than absent. When you read the decapsulation side in the next experiment you will see the received form of these flags written as `flags(-df-csum+key)`, where a leading `-` means the flag was clear on the packet that arrived and a leading `+` means it was set: so `-df` is a received packet whose Don't Fragment bit was not set, `-csum` is a packet that carried no outer UDP checksum (Geneve commonly leaves it zero), and `+key` is a packet that did carry a VNI. The same `+`/`-` convention you use for `ct_state` bits applies here to tunnel flags.
+
 The register `reg14=0x1` in the resumed flow is the ingress side identity that survived the freeze, the same behavior Lab 20 proved from the `frozen_metadata` struct: registers, metadata, and the input port are checkpointed across recirculation, while `ct_state` is cleared and re-derived by the lookup. That is why the second pass can still test `reg14` in table 20 even though conntrack cleared the connection fields.
 
 ---
@@ -697,6 +728,8 @@ The register `reg14=0x1` in the resumed flow is the ingress side identity that s
 ## Experiment 8: what the kernel caches, the tunnel push and pop
 
 Now the datapath view. Flush conntrack and the datapath cache on both hosts, send one ping from VM-A, and dump the datapath megaflows with masks shown. This is the fast path that Labs 11 through 16 studied, now carrying a Geneve tunnel.
+
+Two terms recur in this experiment and are worth fixing first. To push a tunnel is to add the outer Geneve header onto a frame on the way out (the encap from the framing section); to pop it is to strip that outer header back off on the way in (the decap). In the datapath dumps below, a push shows up as a `set(tunnel(...))` action followed by output to the Geneve device, and a pop shows up as a match on `tunnel(...),in_port(genev_sys_6081)`, a packet that already arrived on the Geneve device with its outer header removed. Read the megaflow lines the way the earlier labs taught: every field is `value/mask`, `(0/0)` is a wildcard to skip, `ufid:` is the entry's serial number, and the `ct_state` hex values are the same bits from Lab 18 (`0x20` is `+trk`, so `0x21/0x23` is `+trk+new`, `0x22/0x22` is `+trk+est`, and `0x2a/0x22` is `+trk+rpl+est`). Several fields in each line are pure noise for this experiment and you can pass over them the moment you see them: `dp_hash(0/0)` is a datapath hash used only for load balancing across bonds, always wildcarded here; `skb_priority` and `skb_mark` are Linux socket buffer tags the lab never sets; and inside `ipv4(...)` the `tos` byte carries the two low ECN bits, which is why you will occasionally see `tos=0/0x3` on a flow that matched them, a detail with no bearing on the tunnel or conntrack story. The five fields that carry the meaning here are `recirc_id`, the `tunnel(...)` block when present, `in_port`, `ct_state`, and the `actions:` at the end.
 
 On Chassis A, immediately after the ping:
 
@@ -726,7 +759,7 @@ ufid:8a0da6b2-f42c-4bca-9fa7-1770da730fdb, recirc_id(0x1b),dp_hash(0/0),skb_prio
 
 Chassis B is the same story reflected. Its first two flows match on `tunnel(...src=10.99.99.250...),in_port(genev_sys_6081)`, the decapsulated request from Chassis A. The second, at `recirc_id(0x1a)` with `ct_state(0x21/0x23)`, commits the new connection in zone 2001 and outputs to `b-br`, delivering the request to VM-B. The last flow, at `recirc_id(0x1b)`, is VM-B's reply on its way out: it matches the local port `b-br` and its action is `set(tunnel(tun_id=0x2a,dst=10.99.99.250,...)),genev_sys_6081`, encapsulating the reply back toward Chassis A. Each host both pushes and pops the tunnel, once per direction.
 
-The encapsulation is composed in the OVS source in `ofproto/ofproto-dpif-xlate.c`. When the output port is a tunnel and native tunneling is off, which is the case for the kernel datapath used here, the translator takes the kernel tunnel branch at `ofproto/ofproto-dpif-xlate.c:4388` and calls `commit_odp_tunnel_action` at `ofproto/ofproto-dpif-xlate.c:4390`:
+The encapsulation is composed in the OVS source in `ofproto/ofproto-dpif-xlate.c`. A word on one branch condition first: OVS has two ways to build a tunnel header. Native tunneling builds the outer header entirely in the userspace or userspace-datapath code, while the kernel datapath used in this lab hands the tunnel metadata to a kernel Geneve device, which builds the header itself. This lab runs on the kernel datapath, so native tunneling is off and the kernel-tunnel branch is taken. In that branch, at `ofproto/ofproto-dpif-xlate.c:4388`, the translator reports "output to kernel tunnel" and calls `commit_odp_tunnel_action` at `ofproto/ofproto-dpif-xlate.c:4390`:
 
 ```c
             xlate_report(ctx, OFT_DETAIL, "output to kernel tunnel");
@@ -749,7 +782,20 @@ The actual pushing of the outer Geneve header onto the packet is done by the Lin
 
 The datapath dump above is the state after the fact. The debug log shows the moment each of those megaflows was born, when a packet with no cache entry was punted to userspace, run through the pipeline, and turned into a megaflow. Because the connection crosses two hosts, the work is split between the two `ovs-vswitchd` daemons, and you can read each half in its own host's log.
 
-On Chassis A, filter the log for the flow installs from the single ping:
+This reads the log with the same marking idiom as Labs 18 and 20: before the ping, record how many lines each host's log already holds in a shell variable named `before`, then afterward print only the lines added since the mark. Two details matter here that did not in the single-host labs. First, each host has its own log and its own shell, so you must take the mark on each host separately, in that host's own shell; the `before` on Chassis A and the `before` on Chassis B are independent numbers. Second, take both marks before you send the one ping, because the single ping produces installs on both hosts at once. Mark each host and flush its connection table, running this in the Chassis A shell and again in the Chassis B shell:
+
+```bash
+$ before=$(sudo wc -l /var/log/openvswitch/ovs-vswitchd.log | awk '{print $1}')
+$ sudo ovs-appctl dpctl/flush-conntrack
+```
+
+Now send exactly one ping from VM-A to VM-B, which crosses both hosts, from the Chassis A shell:
+
+```bash
+$ sudo ip netns exec ns-a ping -c1 -W1 10.0.0.20 >/dev/null 2>&1
+```
+
+On Chassis A, filter the log for the flow installs from that ping. The `awk -v n="$before" 'NR>n'` prints only the lines added after the mark, and `grep "put\[create\]"` keeps just the installs, exactly as in Lab 20:
 
 ```bash
 $ sudo awk -v n="$before" 'NR>n' /var/log/openvswitch/ovs-vswitchd.log | grep "put\[create\]"
@@ -772,6 +818,8 @@ $ sudo awk -v n="$before" 'NR>n' /var/log/openvswitch/ovs-vswitchd.log | grep "p
 ```
 
 Chassis B's second install commits into `ct_zone(0x7d1/0)`, which is the hexadecimal of 2001. So the two hosts' debug logs together show the full journey: Chassis A commits the request in zone 0x3e9 (1001) and pushes it into the tunnel toward 10.99.99.249, and Chassis B receives it from the tunnel, commits it in zone 0x7d1 (2001), and delivers it to VM-B. The reply retraces the path, and the last install on Chassis B, at `recirc_id(0x1b)` with `ct_state(0x2a/0x22)`, which is `+trk+rpl+est`, encapsulates VM-B's reply back toward Chassis A.
+
+The committed lines also carry the `ct_tuple4(src=...,dst=...,proto=...,tp_src=...,tp_dst=...)` field, which is the connection's own identity, the addresses, protocol, and ports that conntrack matched, present only once a packet is tracked, exactly as in Lab 20. It appears in the post-conntrack installs and not in the pre-conntrack ones, for the same reason: the tuple is known only after the lookup.
 
 The recirculation identifiers differ between the two hosts, `0xf` and `0x10` on Chassis A, `0x1a` and `0x1b` on Chassis B, because each host allocates its own from its own pool. Nothing about a `recirc_id` crosses the tunnel; only the tunnel key does. This is the point the design document made in prose, now visible in two real logs: the continuation identifiers are local bookkeeping, private to each `ovs-vswitchd`, while the tunnel key is the one value that travels on the wire to tie the two halves together.
 
