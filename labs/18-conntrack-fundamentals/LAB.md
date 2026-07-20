@@ -59,7 +59,7 @@ The bits are defined by a macro in `lib/packets.h`, starting at `lib/packets.h:9
     CS_STATE(DST_NAT,     7, "dnat")
 ```
 
-The second column of each line is the bit index, so each state's numeric value is `1` shifted left by that index. Written out, the bits you will meet in this lab are:
+The second column of each line is the bit index, so each state's numeric value is `1` shifted left by that index. If the phrase "shifted left" is not familiar, the idea is simple: each state owns one bit in a single byte, and moving to the next state doubles the value. Bit 0 is worth 1, bit 1 is worth 2, bit 2 is worth 4, bit 3 is worth 8, and so on, each one twice the last. This is the same idea as a subnet mask, where each bit position carries a fixed power-of-two value; here the byte is a set of independent yes or no flags rather than an address. Written out, the bits you will meet in this lab are:
 
 ```text
 +new   NEW          bit 0    value 0x01   part of a new connection, not yet established
@@ -72,7 +72,7 @@ The second column of each line is the bit index, so each state's numeric value i
 
 The `+trk` bit is the master switch. Before a packet passes through `ct()` it is untracked, written `-trk`, and none of the other bits mean anything. After `ct()` it is tracked, written `+trk`, and the remaining bits carry the lookup result. This is why the first rule in every stateful pipeline matches `ct_state=-trk`: it catches packets that have not been looked up yet and sends them through `ct()`.
 
-You will see these exact hexadecimal values in the datapath dump in the last experiment. When the kernel prints `ct_state(0x21/0x23)`, the `0x21` is `0x20 | 0x01`, that is `+trk+new`, and the `0x23` is the mask. Nothing is hidden; the numbers are the bits from the macro above.
+You will see these exact hexadecimal values in the datapath dump in the last experiment. When the kernel prints `ct_state(0x21/0x23)`, the `0x21` is `0x20 | 0x01`. The vertical bar is a bitwise OR, which here just means "lay these bits side by side in the same byte": take the `+trk` bit (`0x20`) and the `+new` bit (`0x01`), set both, and the combined value is `0x21`. Reading it back the other way, any hex value can be split into the individual flags it contains, so `0x21` decodes to `+trk+new`. The `0x23` after the slash is the mask, which we come back to when we read the datapath dump. Nothing is hidden; every number is just some of the bits from the macro above, added together.
 
 ---
 
@@ -99,6 +99,14 @@ One bridge, two namespace hosts, both on the same IPv4 subnet. Host A is the cli
               B may NOT open connections to A on its own.
 ```
 
+Three things in that diagram are worth naming before you build it, because they are OVS vocabulary a Cisco engineer has not met yet.
+
+The bridge `br-ct` is the software switch itself. It is the exact counterpart of a physical switch chassis: ports plug into it, and it forwards frames between them according to rules. You will create it with a single command.
+
+The port drawn as `br-ct (internal, LOCAL)` is the bridge's own interface, the one that carries the same name as the bridge. Every OVS bridge automatically gets one. Its type is `internal`, meaning it is a virtual interface living on the host rather than a wire to somewhere else, and OpenFlow refers to it by the special port name `LOCAL`. The closest Cisco analogy is the switch's own management or SVI interface: it belongs to the switch as a device, not to any attached host. No lab traffic ever uses it, so you can ignore it in every flow rule and every dump; it is drawn only so the diagram is complete.
+
+The two host ports `a-br` and `b-br` are the ends of veth pairs, and `ns-a` and `ns-b` are network namespaces. Both terms are explained in the Build section just below, at the moment you first create them.
+
 ---
 
 ## Baseline evidence
@@ -119,7 +127,13 @@ The netns list is empty, `ovs-vsctl show` prints only the bare Open vSwitch reco
 
 ## Build the topology
 
-Create the bridge, then two namespaces, each connected by a veth pair to the bridge. Two details are deliberate and worth naming.
+Create the bridge, then two namespaces, each connected by a veth pair to the bridge. Two OVS building blocks appear here for the first time, so before the commands, here is what each one is.
+
+A network namespace is an isolated network stack inside one Linux host. It has its own interfaces, its own IP addresses, its own ARP and neighbor table, and its own routing table, all separate from the host and from every other namespace. The closest Cisco idea you already know is a VRF: a private routing and forwarding context that shares the physical box but keeps its addresses and tables to itself. In this lab each namespace stands in for a separate host, so `ns-a` behaves like one machine at 10.0.0.10 and `ns-b` like another at 10.0.0.20, even though both live on this one server.
+
+A veth pair is a virtual patch cable. It is created as two linked interfaces, and whatever enters one end comes out the other. You put one end inside a namespace and plug the other end into the bridge, exactly as you would run a real cable from a host's NIC to a switch port. In the commands below, `a-ns` is the end that lives inside namespace `ns-a` (the host's NIC), and `a-br` is the end that plugs into the bridge (the switch port). The same pattern builds `b-ns` and `b-br` for the second host.
+
+With those two ideas in hand, the build is just: make the bridge, make each namespace, run a veth cable from each namespace to the bridge, and give each host an address. Two details in the commands are deliberate and worth naming.
 
 First, IPv6 is disabled inside each namespace. A Linux namespace with an IPv6 capable interface immediately emits IPv6 multicast listener (MLD) frames. Those frames are not part of the lesson, and they would clutter every flow dump with table miss drops. Disabling IPv6 keeps the captures readable.
 
@@ -209,6 +223,8 @@ $ sudo ip netns exec ns-b ip neigh show
 
 Start by proving the problem you are about to solve. Install a single flow that forwards everything the way a dumb learning switch would, with the `NORMAL` action, and confirm that both hosts can reach each other freely.
 
+The `NORMAL` action deserves a word before you use it. Every other rule in this lab tells the switch exactly what to do with a packet: send it to `ct()`, output it to a port, drop it. `NORMAL` is different. It is a single keyword that hands the packet to the switch's own built-in Layer 2 forwarding logic, the same MAC learning and flooding a plain unmanaged switch does on its own. It is the OpenFlow way of saying "forget my flow tables for this packet and just behave like an ordinary switch." On a Cisco box the equivalent is a switchport with no ACL and no policy applied: frames are forwarded purely by the MAC address table. You use it here precisely because it has no notion of connections or direction, which is the limitation the rest of the lab removes.
+
 ```bash
 $ sudo ovs-ofctl del-flows br-ct
 $ sudo ovs-ofctl add-flow br-ct "priority=0,actions=NORMAL"
@@ -216,6 +232,10 @@ $ sudo ovs-ofctl dump-flows br-ct
 NXST_FLOW reply (xid=0x4):
  cookie=0x0, duration=0.007s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=NORMAL
 ```
+
+Read the one line that came back, because you will read many more like it and most of its fields are bookkeeping you can safely ignore at first. The `NXST_FLOW reply (xid=0x4)` header is just the wire framing of the reply from the switch to the `dump-flows` request, an internal transaction identifier; it carries no information about your rule and you can skip it every time. On the flow line itself, `cookie=0x0` is an optional label a controller can stamp on a rule to find it later, here left at zero; `duration=0.007s` is how long the rule has existed, seven milliseconds because you just installed it; and `idle_age=0` is how many seconds have passed since a packet last matched it. The fields that actually matter for reading a pipeline are four: `table=` (which table the rule lives in), the match (here `priority=0`, meaning it matches every packet since it names no header fields), `actions=` (what happens to a matching packet), and `n_packets`, the hit counter, which is the star of Experiment 5. For now every counter reads zero because no traffic has crossed yet.
+
+One field on that line, `priority=0`, is worth pinning down now because the entire firewall later depends on it. When more than one rule in the same table could match a packet, the switch does not run all of them; it runs only the one with the highest priority number. This is the rule you met in Lab 17: within a single table, highest priority wins, and a `priority=0` rule is the lowest possible, a catch all that only matches when nothing more specific does. In Experiment 4 you will stack four rules in one table at priorities 120, 110, 100, and 10, and the whole policy works only because the switch evaluates them highest first.
 
 Now ping in both directions:
 
@@ -247,6 +267,8 @@ Both directions succeed with zero loss. This is a switch with no memory of who s
 
 Replace the `NORMAL` flow with the smallest pipeline that uses conntrack, so you can watch a packet acquire its `ct_state`. Table 0 sends every IPv4 packet from A into `ct()`, asking the connection table about it and resuming at table 20. Table 20 has one rule that matches a tracked, new packet and forwards it.
 
+One piece of the `ct()` action appears here for the first time and is worth a one-line preview: the `zone=1`. The conntrack table is a single global table shared across the whole datapath, and a zone is a number that carves it into independent partitions, much as a VRF carves one box into independent routing tables. Every `ct()` in this lab uses `zone=1`, so all its connections live in one partition. Why zones exist and how to use more than one is the whole subject of Experiment 6 and of Lab 19; for now just read `zone=1` as "the one partition this lab uses."
+
 ```bash
 $ sudo ovs-ofctl del-flows br-ct
 $ sudo ovs-ofctl add-flow br-ct "table=0,priority=100,ip,in_port=1 actions=ct(table=20,zone=1)"
@@ -257,7 +279,9 @@ NXST_FLOW reply (xid=0x4):
  cookie=0x0, duration=0.008s, table=20, n_packets=0, n_bytes=0, idle_age=0, priority=100,ct_state=+new+trk,ip actions=output:2
 ```
 
-Rather than send real traffic, use `ofproto/trace`, which walks a hypothetical packet through the pipeline and prints every step. The `-generate` flag tells it to actually run the conntrack lookup so that the `ct_state` in the trace is real, not assumed.
+Rather than send real traffic, use `ofproto/trace`. If you have ever run `packet-tracer` on a Cisco ASA or Firepower, this tool is its exact counterpart. On the ASA you type in a synthetic packet, a source, a destination, a protocol, a port, and the firewall shows you that imaginary packet walking through every stage of its policy, naming the access rule, the NAT rule, and the inspection engine it hits, and printing the final verdict of allow or drop. No packet ever touches the wire; you are asking the box "if a packet like this arrived, what would you do with it, and why." `ofproto/trace` is the OVS version of exactly that. You describe a packet by its header fields, and the switch walks it through every table in the pipeline, printing which rule it matched in each table and what action ran, without a single real frame being sent. It is the single most valuable troubleshooting tool in this lab, because it lets you inspect the pipeline's decision for any packet you can imagine, including ones that would be hard to produce on demand, such as an invalid TCP segment or a reply arriving before its request.
+
+`ofproto/trace` walks a hypothetical packet through the pipeline and prints every step. The `-generate` flag tells the trace to resume the pipeline after `ct()` with a concrete `ct_state` filled in, rather than stopping at the conntrack side trip. As the trace output itself says a few lines down, it resumes "with default `ct_state=trk|new`", meaning it assumes the packet is a brand new, tracked connection. That default is exactly right for this first example, because the packet really is a new connection. It is important to know the limit, though: `-generate` does not look the packet up against connections that are actually committed in the table, it always resumes with that new and tracked default. To force a different resume state (an established reply, or an invalid packet) you use the `--ct-next` flag, which you will meet in Experiments 8 and 9. And to prove real established or invalid behavior against genuine committed state, you use live traffic and read the connection table, as in Experiments 5 through 7, rather than trusting the trace.
 
 ```bash
 $ sudo ovs-appctl ofproto/trace br-ct "in_port=1,eth_src=00:00:00:00:00:0a,eth_dst=00:00:00:00:00:0b,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.20,icmp_type=8" -generate
@@ -301,6 +325,8 @@ The key idea is that `ct()` cannot finish inside the current pass through the pi
 
 After the recirculation, the second half of the trace shows the packet arriving with `ct_state=new|trk` and `ct_zone=1`. The connection table had never seen this flow, so conntrack classified it as new, and because it has now been through `ct()`, it is tracked. It matches the table 20 rule for `+new+trk` and is output to port 2. The `Datapath actions: 3` at the very end is the kernel's internal port number for `b-br`, which is datapath port 3 as the topology block noted.
 
+Two other lines in the trace output are worth naming so they do not sit there unexplained. Each half of the trace ends with a `Final flow:` line and a `Megaflow:` line. The `Final flow:` line is the packet as it looks after that pass, and `unchanged` simply means this pass rewrote none of its header fields. The `Megaflow:` line is a preview of the cached kernel rule this packet would produce, listing only the fields that rule would actually match on. You do not need to read it closely yet; it becomes the entire subject of Experiment 10, where the same information appears as real entries in the datapath cache. For now, notice only that the trace is already telling you what the kernel will remember.
+
 This is what "a packet acquires its `ct_state`" means in practice. It went in as an ordinary ICMP packet and came out of `ct()` carrying two extra bits, `+trk` and `+new`, that the rest of the pipeline can now test.
 
 ---
@@ -336,6 +362,8 @@ You cannot commit before you look up, because until `ct()` has run, the packet h
 
 You must not commit every packet. If you committed on the lookup itself, then B's unsolicited connection attempts would be recorded just as readily as A's, and the firewall would allow everything. The commit is gated behind a policy check, and that check is the line `reg14=0x1` in the rule below, meaning "only commit when the new connection came in on A's port." That is where the direction awareness of the firewall actually lives.
 
+The `reg14` in that check is an OpenFlow register, which the next experiment introduces in full. For now, read it as a small scratch pad that travels with the packet: the pipeline writes A's port number into it at the very start, and the policy rule reads it back later to tell which side opened the connection. It is the internal marking you might set on a Cisco box to remember, deep in the pipeline, which interface a packet arrived on.
+
 The next experiment turns this outline into real rules.
 
 ---
@@ -344,7 +372,9 @@ The next experiment turns this outline into real rules.
 
 Install the complete pipeline. It has four tables. Table 0 records which host a packet came from by loading a small number into register 14: 1 for A, 2 for B. Table 10 sends every untracked IP packet through `ct()`. Table 20 is the policy. Table 30 does the final Layer 2 forwarding by destination MAC.
 
-The register field `reg14` is an ordinary OpenFlow register, a scratch pad that travels with the packet through the pipeline. Loading the ingress port into it in table 0 lets table 20 test which side a connection was opened from, long after table 0 has finished. This is exactly the technique a system like OVN uses to carry a logical port identity through its pipeline, and you will meet it again in Lab 19.
+The register field `reg14` is an ordinary OpenFlow register, a scratch pad that travels with the packet through the pipeline. OpenFlow gives you sixteen of these registers, `reg0` through `reg15`, each a small box of bits that starts empty and holds whatever you write into it until the packet leaves the switch. Nothing in the packet header changes; the register is metadata that rides alongside the packet through table after table. Loading the ingress port into it in table 0 lets table 20 test which side a connection was opened from, long after table 0 has finished. This is exactly the technique a system like OVN uses to carry a logical port identity through its pipeline, and you will meet it again in Lab 19.
+
+The syntax that writes a register also appears here for the first time, so read it once slowly. The action `load:0x1->NXM_NX_REG14[]` has three parts. `load:0x1` is the value to store, the constant 1 written in hexadecimal. The `->` is part of the OVS action syntax and means "into this field" (it is not the forbidden prose arrow; it is literally how you type the action). `NXM_NX_REG14[]` names the destination, which is register 14; `NXM_NX_REG14` is just the formal, fully spelled out name OVS uses for `reg14`, and the empty square brackets `[]` mean "the whole field, every bit of it." So the whole action reads: write the number 1 into all of register 14. The companion rule for B's port writes `0x2` the same way. Later, in Lab 19, you will see brackets with numbers inside them, like `[0..15]`, which select just a range of bits rather than the whole register.
 
 ```bash
 $ sudo ovs-ofctl del-flows br-ct
@@ -607,7 +637,13 @@ Look at the megaflow line the trace predicts for the resumed pass: `ct_state=-ne
 
 Everything so far has been the OpenFlow view, the pipeline of tables you wrote. The kernel does not run that pipeline for every packet. It runs it once, in userspace, for the first packet of a flow, and then caches the collapsed result as a datapath megaflow so that later packets are handled entirely in the kernel. This is the machinery you studied in Labs 11 through 16. Conntrack interacts with it in a specific and visible way, and seeing that interaction is the bridge into Lab 20.
 
-Flush both the connection table and the datapath cache, send one clean ping from A to B, and dump the datapath flows with masks shown.
+The split between two places doing the work is the key mental model for this experiment, and it maps cleanly onto hardware you already know. Open vSwitch runs in two parts. There is `ovs-vswitchd`, a normal program running in userspace, which holds the full OpenFlow pipeline you wrote and can reason about every table and rule. And there is the datapath, living in the Linux kernel, which is fast but simple: it does not know about tables or priorities, it only holds a flat cache of already decided flows. This is the same division a Cisco engineer knows as the control plane versus the data plane, or the route processor versus the line card. The clever, slow thinking happens once in userspace; the result is programmed down into the kernel so the fast path can repeat it without asking again. A megaflow is one entry in that kernel cache: a single collapsed rule that says "a packet matching this pattern gets these actions," with all the table lookups already flattened out of it.
+
+Before you read the dump, learn how to read one line of it, because each line is long and most of it is noise. Every field is printed as `value/mask`. The mask says which bits of that field the rule actually cares about: a mask of all zeros, printed as `(0/0)` or as `0.0.0.0` for an address, means "do not care, match anything," and a nonzero mask means "these bits must match exactly." This is the same value-and-wildcard idea as a Cisco ACL with a wildcard mask. In practice most fields in every line below are `(0/0)`, pure wildcard, and you should skip straight past them. The only fields that carry meaning in this experiment are `recirc_id`, `in_port`, `ct_state`, the destination MAC in `eth(...)`, and the `actions:` at the end. Read those five and ignore the rest.
+
+Two more tokens appear in every line and can be read once and then ignored. Each line begins with `ufid:` followed by a long hex string; that is the flow's unique identifier, the kernel's internal serial number for this one cached entry, and you never match on it. And the `packets:` and `bytes:` near the end are simple hit counters for that entry.
+
+Flush both the connection table and the datapath cache, send one clean ping from A to B, and dump the datapath flows with masks shown. The command ends with a `grep "eth_type(0x0800)"`, which keeps only the lines for IPv4 traffic. That hex value, `0x0800`, is the EtherType for IPv4: it is the two byte code an Ethernet frame carries to announce "the payload inside me is an IPv4 packet." It is a fixed, standardized number, the Ethernet world's way of saying IPv4, and it appears in every megaflow line below because every packet in this lab is IPv4. Filtering on it simply drops any stray non-IPv4 datapath flow from the output so the five you care about stand alone. Expect five entries: two pre-conntrack flows whose `recirc_id` is `0`, and three post-conntrack flows whose `recirc_id` is nonzero. Read only the five meaningful fields named just above.
 
 ```bash
 $ sudo ovs-appctl dpctl/flush-conntrack
@@ -698,7 +734,7 @@ It is owned by root and is not world readable, so every command that reads it be
 
 ### Enabling debug on the pipeline modules
 
-Resist the urge to raise everything to `dbg` with a bare `vlog/set dbg`. The revalidator and memory modules alone will bury the four lines you care about under thousands of lines a second. Raise exactly the three modules that tell the upcall story: `dpif`, the datapath interface, which prints each upcall it receives and each flow it installs into the kernel; `ofproto_dpif_upcall`, the upcall handler; and `ofproto_dpif_xlate`, the translator that runs the OpenFlow pipeline. The `:file:dbg` argument means "set only the file destination of this module to level dbg," leaving console and syslog alone.
+Resist the urge to raise everything to `dbg` with a bare `vlog/set dbg`. The revalidator (the background thread inside `ovs-vswitchd` that continuously re-checks the kernel's cached flows and ages out the stale ones, introduced in Lab 11) and the memory modules alone will bury the four lines you care about under thousands of lines a second. Raise exactly the three modules that tell the upcall story: `dpif`, the datapath interface, which prints each upcall it receives and each flow it installs into the kernel; `ofproto_dpif_upcall`, the upcall handler; and `ofproto_dpif_xlate`, the translator that runs the OpenFlow pipeline. The `:file:dbg` argument means "set only the file destination of this module to level dbg," leaving console and syslog alone.
 
 ```bash
 $ sudo ovs-appctl vlog/set ofproto_dpif_upcall:file:dbg
@@ -749,6 +785,8 @@ These four lines are the megaflows from Experiment 10 being born, one at a time,
 - Line two installs A's post conntrack flow, at `recirc_id(0xf)`. Its match is `ct_state(0x21/0x23)`, which is `+trk+new`, and its action is `ct(commit,zone=1),3`: commit the connection and output to datapath port 3, which is B. This is the request coming back from the conntrack lookup as a new connection and being committed.
 - Line three installs B's reply pre conntrack flow, at `in_port(3)`, again untracked, again sending the packet through conntrack, this time resuming at `0x10`.
 - Line four installs B's reply post conntrack flow, at `recirc_id(0x10)`. Its match is `ct_state(0x2a/0x22)`. That value `0x2a` is `0x20 | 0x08 | 0x02`, which is `+trk+rpl+est`: tracked, reply direction, established. Its action is a bare `2`, output to A's port with no commit. This is exactly the reply you traced by hand in Experiment 8, now captured as a real kernel install, and the `+rpl` bit is present in it.
+
+One new field appears in lines two and four that you did not see in Experiment 10, and it is worth a moment because it is easy to misread. The two post conntrack lines carry `ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0)`. This is the connection tuple that conntrack matched the packet against: the addresses, the protocol, and the transport ports of the flow the packet belongs to. It appears only in the post conntrack lines and never in the pre conntrack lines because before `ct()` runs the packet has not yet been looked up, so there is no connection tuple to name; only after the lookup does the packet carry the identity of the connection it matched. One label in it is a trap for anyone coming from a TCP or UDP world. The fields are called `tp_src` and `tp_dst`, the transport source and destination ports, but this is an ICMP packet, which has no ports. For ICMP, OVS reuses those two slots to carry the ICMP type and code instead: `tp_src=8` is not source port 8, it is ICMP type 8, the echo request, and `tp_dst=0` is ICMP code 0. So the same `ct_tuple4` field means "ports" for TCP and UDP but "type and code" for ICMP, and reading `tp_src=8` as a port number would be a mistake. You will see the genuine port meaning of these slots in Experiment 7's TCP entries, where `tp_src` really is an ephemeral client port.
 
 The recirculation identifiers here are `0xf` and `0x10`, where Experiment 10 saw `0xc` and `0xd`. That difference is the point the whole lab has been making: the kernel allocates these numbers, they are not yours to choose, and they vary from run to run. What does not vary is the structure: one pre conntrack flow and one post conntrack flow per direction, split by `ct_state`.
 
