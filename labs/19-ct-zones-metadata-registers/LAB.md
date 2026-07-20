@@ -16,7 +16,7 @@ You already know the problem a zone solves, from a completely different feature:
 
 On a Cisco router a VRF, a Virtual Routing and Forwarding instance, gives you several independent routing and forwarding tables inside one physical box. The reason VRFs exist is address overlap. Two customers on the same provider edge router may both use `10.0.0.0/24` internally. Without VRFs their routes would collide in one global routing table and the router could not tell one customer's `10.0.0.10` from the other's. With VRFs, customer A's `10.0.0.10` lives in `vrf CUST-A` and customer B's identical `10.0.0.10` lives in `vrf CUST-B`, and the two never mix, even though the address is the same. The VRF is a namespace for routes.
 
-A connection tracking zone is exactly this idea, applied to the connection table instead of the routing table. The Linux kernel keeps one global connection tracking table for the whole datapath. In a cloud, one hypervisor host may run virtual machines belonging to many tenants, and two tenants may both run a web server at `10.0.0.20` talking to a client at `10.0.0.10` on port 80. Those are two different connections that happen to have the identical five tuple: same source address, same destination address, same protocol, same ports. If they shared one connection tracking instance, a reply belonging to tenant A's connection could be mistaken for part of tenant B's, and the stateful firewall would leak traffic between tenants. The zone is the namespace that keeps them apart. Tenant A's connection is committed in one zone, tenant B's identical connection in another, and a lookup in one zone can never see an entry committed in the other.
+A connection tracking zone is exactly this idea, applied to the connection table instead of the routing table. The Linux kernel keeps one global connection tracking table for the whole datapath. In a cloud, one hypervisor host may run virtual machines belonging to many tenants, and two tenants may both run a web server at `10.0.0.20` talking to a client at `10.0.0.10` on port 80. Those are two different connections that happen to have the identical five tuple. The five tuple is the set of five header fields that identify a transport connection: source IP address, destination IP address, IP protocol (TCP, UDP, or ICMP), source port, and destination port. When all five match, two packets look like the same connection, which is exactly the collision a zone prevents. One honest footnote for later, because this lab demonstrates the idea with ICMP pings rather than TCP: ICMP has no ports, so for an ICMP flow conntrack fills the two port slots of the tuple with the ICMP identifier and type instead. When the experiments below speak of two connections sharing an identical five tuple, for the ICMP pings that means identical addresses, protocol, and ICMP identifier. The principle is the same; only the last two fields change meaning. If they shared one connection tracking instance, a reply belonging to tenant A's connection could be mistaken for part of tenant B's, and the stateful firewall would leak traffic between tenants. The zone is the namespace that keeps them apart. Tenant A's connection is committed in one zone, tenant B's identical connection in another, and a lookup in one zone can never see an entry committed in the other.
 
 The parallel is close enough to memorize as a single sentence. A zone is to the connection table what a VRF is to the routing table: a way to run many independent instances of the same lookup inside one box so that overlapping addresses from different tenants do not collide.
 
@@ -38,6 +38,8 @@ The entire lab is a demonstration of that difference, and Experiment 6 shows it 
 ## What a zone, a register, and metadata are, in the source
 
 Three OpenFlow fields carry this lab. It is worth seeing their exact definitions before you use them, rather than trusting a description.
+
+A few conventions appear in all three source blocks below, so read them once here. The `Type:` line says `be16`, `be32`, or `be64`. The number is the width in bits (16, 32, or 64), and the `be` prefix means big-endian, the standard network byte order; for this lab only the bit width matters, since a wider field simply holds a larger number. The `NXM:` and `OXM:` lines give each field its formal match name: NXM stands for Nicira Extended Match (Nicira is the company that originally built OVS, and these are its vendor extensions), and OXM stands for OpenFlow Extensible Match (the names standardized by OpenFlow itself). These long tokens matter because they are exactly what you type when you write a value into a field. The friendly name `reg13` is written with the formal target `NXM_NX_REG13`, and the friendly name `metadata` with the formal target `OXM_OF_METADATA`, as you will see in the pipeline commands. Finally, a note on OVN: it appears repeatedly below as the motivation for these fields. OVN, the Open Virtual Network project, is a controller that runs on top of OVS and writes these pipelines automatically for cloud platforms like OpenStack. You are not running OVN in this lab; you are hand building, by yourself, the same pipeline OVN would generate, which is the whole point of the exercise.
 
 The zone is the field `ct_zone`, defined in `include/openvswitch/meta-flow.h` at `include/openvswitch/meta-flow.h:799`:
 
@@ -80,7 +82,7 @@ The `metadata` field is defined at `include/openvswitch/meta-flow.h:685`:
     MFF_METADATA,
 ```
 
-`metadata` is a `be64`, a full sixty four bit scratch pad, read and write, initialized to zero at the start of the pipeline. It is the standard OpenFlow field a controller uses to carry a large logical identifier through the pipeline. OVN loads it with the logical datapath key, the identity of the logical switch a packet belongs to.
+`metadata` is a `be64`, a full sixty four bit scratch pad, read and write, initialized to zero at the start of the pipeline. It is the standard OpenFlow field a controller uses to carry a large logical identifier through the pipeline. By OVN's convention (a controller behavior, not something enforced by the OVS source shown here), it loads `metadata` with the logical datapath key, the identity of the logical switch a packet belongs to.
 
 The numbered registers are documented once, for all sixteen, at `include/openvswitch/meta-flow.h:986`:
 
@@ -95,9 +97,42 @@ The numbered registers are documented once, for all sixteen, at `include/openvsw
      * Prerequisites: none.
      * Access: read/write.
      * NXM: NXM_NX_REG0(0) since v1.1.        <0>
+     * NXM: NXM_NX_REG1(1) since v1.1.        <1>
+     * NXM: NXM_NX_REG2(2) since v1.1.        <2>
+     * NXM: NXM_NX_REG3(3) since v1.1.        <3>
+     * NXM: NXM_NX_REG4(4) since v1.3.        <4>
+     * NXM: NXM_NX_REG5(5) since v1.7.        <5>
+     * NXM: NXM_NX_REG6(6) since v1.7.        <6>
+     * NXM: NXM_NX_REG7(7) since v1.7.        <7>
+     * NXM: NXM_NX_REG8(8) since v2.6.        <8>
+     * NXM: NXM_NX_REG9(9) since v2.6.        <9>
+     * NXM: NXM_NX_REG10(10) since v2.6.      <10>
+     * NXM: NXM_NX_REG11(11) since v2.6.      <11>
+     * NXM: NXM_NX_REG12(12) since v2.6.      <12>
+     * NXM: NXM_NX_REG13(13) since v2.6.      <13>
+     * NXM: NXM_NX_REG14(14) since v2.6.      <14>
+     * NXM: NXM_NX_REG15(15) since v2.6.      <15>
+     * OXM: none.
+     */
+    MFF_REG0,
+    MFF_REG1,
+    MFF_REG2,
+    MFF_REG3,
+    MFF_REG4,
+    MFF_REG5,
+    MFF_REG6,
+    MFF_REG7,
+    MFF_REG8,
+    MFF_REG9,
+    MFF_REG10,
+    MFF_REG11,
+    MFF_REG12,
+    MFF_REG13,
+    MFF_REG14,
+    MFF_REG15,
 ```
 
-Each register is a `be32`, a thirty two bit read and write scratch pad. There are sixteen of them, `MFF_REG0` at `include/openvswitch/meta-flow.h:1013` through `MFF_REG15` at `include/openvswitch/meta-flow.h:1028`, guarded by `FLOW_N_REGS == 16` at `include/openvswitch/meta-flow.h:985`. This lab uses `reg13` to hold a zone number and `reg14` to hold the ingress side, which are two of the three registers, `reg13`, `reg14`, and `reg15`, that OVN reserves for connection tracking zone, logical ingress port, and logical egress port respectively.
+The `<0>` through `<15>` at the end of each `NXM:` line are the source file's own footnote markers, a documentation convention inside `meta-flow.h`; you can read past them. Each register is a `be32`, a thirty two bit read and write scratch pad. There are sixteen of them, `MFF_REG0` at `include/openvswitch/meta-flow.h:1013` through `MFF_REG15` at `include/openvswitch/meta-flow.h:1028`, guarded by `FLOW_N_REGS == 16` at `include/openvswitch/meta-flow.h:985`. This lab uses `reg13` to hold a zone number and `reg14` to hold the ingress side. Those two, together with `reg15`, are the three registers that OVN reserves by convention for the connection tracking zone, the logical ingress port, and the logical egress port respectively. That reservation is an OVN controller convention, not a rule baked into the OVS source; on bare OVS any register would work, and this lab follows OVN's choice only so the pipeline you build matches what a real deployment would generate.
 
 The last piece is behavior you already saw in Lab 18 but will now lean on deliberately. The `ct()` action cannot finish inside the current pass of the pipeline; it freezes the packet, runs the lookup, and resumes the pipeline at a kernel assigned `recirc_id`. That fork is composed in `compose_conntrack_action` at `ofproto/ofproto-dpif-xlate.c:6394`, which calls `compose_recirculate_and_fork` at `ofproto/ofproto-dpif-xlate.c:6461` and then clears the conntrack fields and prints the message you will see in the traces, at `ofproto/ofproto-dpif-xlate.c:6470`. The `ct_state` bit values are the same ones from Lab 18, defined by the `CS_STATES` macro at `lib/packets.h:904`: `0x01` new, `0x02` established, `0x08` reply direction, `0x10` invalid, `0x20` tracked.
 
@@ -236,6 +271,8 @@ A is `ofport` 1, B is `ofport` 2, each host holds its single IPv4 address with I
 
 Start by locating the zone in a pipeline you already know. Install a small stateful pipeline in the style of Lab 18, but pay attention only to the `zone=1` argument on the two `ct` actions. Table 0 records the ingress side in `reg14` and sends the packet through `ct()`. Table 20 allows established traffic, commits and allows a new connection from A, and drops everything else. Table 30 forwards by destination MAC.
 
+One piece of action syntax appears immediately, so recall it from Lab 18 before you read the rules. The action `load:0x1->NXM_NX_REG14[]` writes a value into a register: `load:0x1` is the value (the constant 1 in hexadecimal), the `->` is OVS action syntax meaning "into this field", and `NXM_NX_REG14[]` names the destination, register 14, with the empty brackets `[]` meaning the whole field. So this action stamps the number 1 into register 14 to record that the packet came in on A's port. Register 14 is the ingress-side marker you built in Lab 18; in this lab a second register, `reg13`, will soon join it to carry the zone number.
+
 ```bash
 $ sudo ovs-ofctl del-flows br-ct
 $ sudo ovs-ofctl add-flow br-ct "table=0,priority=100,ip,in_port=1 actions=load:0x1->NXM_NX_REG14[],ct(table=20,zone=1)"
@@ -292,7 +329,9 @@ From here on, filter dumps by zone so the host noise disappears. The entries thi
 
 In Experiment 1 the zone was the literal constant `1`, baked into the flow rule. A real controller cannot do that. It does not know at rule writing time which tenant a given packet will belong to; it decides that per packet, from the ingress port. So instead of a constant, the controller loads the correct zone number into a register early in the pipeline, and then passes the register, not a constant, to `ct()`. This is the single most important OpenFlow technique in the OVN data plane, and it works unchanged on bare OVS. You are about to write it by hand.
 
-Load the zone number into `reg13` in table 0, then in table 10 call `ct()` with the zone taken from the low sixteen bits of `reg13`, written `zone=NXM_NX_REG13[0..15]`. The `[0..15]` is a bit range: it selects bits 0 through 15 of the thirty two bit register, which is exactly the sixteen bit width the `ct_zone` field expects.
+Notice also a change in pipeline shape from Experiment 1. There, table 0 did the `ct()` lookup itself. Here, table 0 only loads registers and then hands off with `resubmit(,10)`, and a separate table 10 does the `ct()`. Splitting "decide the zone" (table 0) from "do the lookup" (table 10) into two stages is deliberate: it mirrors how OVN stages its real pipeline, and it lets the lookup rule carry a guard, `ct_state=-trk`, so that only untracked packets take the initial lookup. A packet that has already been through `ct()` on this pass comes back tracked (`+trk`), no longer matches `-trk`, and so does not get looked up a second time by mistake. You met `resubmit` in Lab 17 and the `-trk` guard in Lab 18; this experiment just puts them together.
+
+Load the zone number into `reg13` in table 0, then in table 10 call `ct()` with the zone taken from the low sixteen bits of `reg13`, written `zone=NXM_NX_REG13[0..15]`. The `[0..15]` is a bit range: unlike the empty `[]` you used to write a whole register, the numbers inside the brackets select just bits 0 through 15 of the thirty two bit register, which is exactly the sixteen bit width the `ct_zone` field expects. In other words, you are handing `ct()` the lowest sixteen bits of `reg13` as the zone number.
 
 ```bash
 $ sudo ovs-ofctl del-flows br-ct
@@ -330,7 +369,7 @@ $ sudo ovs-appctl dpctl/dump-conntrack | grep 'zone=1$'
 icmp,orig=(src=10.0.0.10,dst=10.0.0.20,id=53431,type=8,code=0),reply=(src=10.0.0.20,dst=10.0.0.10,id=53431,type=0,code=0),zone=1
 ```
 
-The entry is in zone 1, just as when the zone was a constant. The register drove it there. To see how OVS resolves the register into a concrete zone, trace the packet and look at the datapath actions:
+The entry is in zone 1, just as when the zone was a constant. The register drove it there. To see how OVS resolves the register into a concrete zone, trace the packet and look at the datapath actions. As in Lab 18, the `-generate` flag makes `ofproto/trace` resume after `ct()` with a concrete default state (new and tracked) rather than looking the packet up against connections actually committed in the table, so read the trace as a structural picture of the pipeline, not as proof of live connection state. The zone resolution it shows is exactly what happens on real traffic, which is all we need here.
 
 ```bash
 $ sudo ovs-appctl ofproto/trace br-ct "in_port=1,eth_src=00:00:00:00:00:0a,eth_dst=00:00:00:00:00:0b,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.20,icmp_type=8" -generate
@@ -353,7 +392,7 @@ This is the whole trick, visible in two forms. The OpenFlow rule keeps the symbo
 
 The register trick in Experiment 2 only works because of a property that is easy to overlook. Table 0 loaded `reg13` and `reg14`, and then `ct()` recirculated the packet, restarting the pipeline at table 20. If recirculation wiped the registers, table 20 would find them empty and the whole scheme would collapse. It does not. Registers and `metadata` survive recirculation; only `ct_state` and the conntrack fields are cleared and refilled by the lookup. This experiment proves that survival directly, and in doing so introduces `metadata`, the field a controller uses to carry the logical network identity.
 
-Load `metadata` with `0x2a`, the illustrative logical datapath key for the switch in the source document, alongside the registers in table 0. Then, after the packet has gone through `ct()` and recirculated, gate the final output in table 50 on that same `metadata` value. If `metadata` survived, the gated rule matches and the packet is forwarded; if it did not, the packet falls to the drop.
+Load `metadata` with `0x2a`, which is 42 in decimal, the illustrative logical datapath key for the switch in the source document, alongside the registers in table 0. One word on that phrase, because "datapath" is about to mean two different things in this lab and confusing them is easy. Throughout Labs 11 to 18 the word "datapath" meant the kernel datapath, the fast in-kernel packet cache. Here "logical datapath" means something entirely different: it is a cloud controller's name for one virtual switch, a single tenant broadcast domain that may span many physical hosts. The number `0x2a` is that logical switch's identity, a label the controller stamps on every packet belonging to it, and it has nothing to do with the kernel datapath. Think of it as a VLAN identity carried in a register rather than in the frame. Then, after the packet has gone through `ct()` and recirculated, gate the final output in table 50 on that same `metadata` value. If `metadata` survived, the gated rule matches and the packet is forwarded; if it did not, the packet falls to the drop.
 
 ```bash
 $ sudo ovs-ofctl del-flows br-ct
@@ -387,7 +426,7 @@ Datapath actions: ct(commit,zone=1001),3
 
 Read the field list in the resumed flow, the line that begins `Flow: recirc_id=0x2e`. This is the packet after `ct()` has run and the pipeline has restarted. It still carries `reg13=0x3e9`, `reg14=0x1`, and `metadata=0x2a`, every scratch pad value that table 0 loaded before the recirculation. Those values crossed the fork untouched. What did change is `ct_state`, now `new|trk`, and `ct_zone`, now 1001: those the lookup wrote. So the division is clean. The conntrack fields belong to the lookup and are reset on every `ct()`; the registers and `metadata` belong to you and persist for the whole pipeline. That persistence is what lets a decision made in table 0, before any conntrack work, still be readable in table 50, after two recirculations. In table 50 the `metadata=0x2a` rule matched and forwarded the packet to port 2, which proves `metadata` was still there to be matched.
 
-This is exactly how OVN uses `metadata`. It loads the logical datapath key, the identity of the logical switch, into `metadata` when a packet enters, and every later stage restricts its rules to that datapath by matching `metadata`. When a packet leaves one chassis and arrives at another over a Geneve tunnel, that same key rides in the Geneve VNI and is reloaded into `metadata` on the far side, so the logical pipeline continues seamlessly. You will build that tunnel by hand in Lab 21; for now the point is only that `metadata` is a durable, pipeline wide label, and it survives the recirculation that `ct()` forces.
+This is exactly how OVN uses `metadata`. It loads the logical datapath key, the identity of the logical switch, into `metadata` when a packet enters, and every later stage restricts its rules to that datapath by matching `metadata`. When a packet leaves one chassis and arrives at another over a Geneve tunnel, that same key rides in the Geneve VNI, the Virtual Network Identifier, which is the 24 bit tenant tag a Geneve tunnel carries in its header, and it is reloaded into `metadata` on the far side, so the logical pipeline continues seamlessly. You will build that tunnel by hand in Lab 21; for now the point is only that `metadata` is a durable, pipeline wide label, and it survives the recirculation that `ct()` forces.
 
 ---
 
@@ -395,13 +434,36 @@ This is exactly how OVN uses `metadata`. It loads the logical datapath key, the 
 
 Now assemble the pipeline this lab is named for: one that drives a single connection through two zones, committing it in each. The design mirrors the two chassis of a real deployment collapsed onto one host. Table 0 classifies the ingress side into `reg14` and loads zone 1001 into `reg13`. Table 10 runs the first `ct()` in zone 1001, the A-side boundary. Table 20 is the zone 1001 policy. Table 30 runs the second `ct()` in zone 2001, the B-side boundary. Table 40 is the zone 2001 policy. Table 50 forwards by MAC.
 
-Before writing table 30, you must understand a trap, because the obvious way to write it is wrong. Recall from Lab 18 that a bare `ct(commit)` with no resume table clears the packet to an untracked state after it commits. That means after table 20 commits a new connection, the packet arrives at table 30 with `ct_state` reset to `-trk`. If you naively guard table 30 with `ct_state=+trk`, thinking the packet is still tracked from the first lookup, it will not match. See it fail first. Install everything except table 30, then add a wrong table 30 that requires `+trk`:
+Before writing table 30, you must understand a trap, because the obvious way to write it is wrong. Recall from Lab 18 that a bare `ct(commit)` with no resume table clears the packet to an untracked state after it commits. That means after table 20 commits a new connection, the packet arrives at table 30 with `ct_state` reset to `-trk`. If you naively guard table 30 with `ct_state=+trk`, thinking the packet is still tracked from the first lookup, it will not match. See it fail first. Begin by installing the whole pipeline except table 30, the correct rules for tables 0, 10, 20, 40, and 50:
+
+```bash
+$ sudo ovs-ofctl del-flows br-ct
+$ sudo ovs-ofctl add-flow br-ct "table=0,priority=100,ip,in_port=1 actions=load:0x1->NXM_NX_REG14[],load:0x3e9->NXM_NX_REG13[],resubmit(,10)"
+$ sudo ovs-ofctl add-flow br-ct "table=0,priority=100,ip,in_port=2 actions=load:0x2->NXM_NX_REG14[],load:0x3e9->NXM_NX_REG13[],resubmit(,10)"
+$ sudo ovs-ofctl add-flow br-ct "table=10,priority=100,ip,ct_state=-trk actions=ct(table=20,zone=NXM_NX_REG13[0..15])"
+$ sudo ovs-ofctl add-flow br-ct "table=20,priority=120,ip,ct_state=+est+trk actions=resubmit(,30)"
+$ sudo ovs-ofctl add-flow br-ct "table=20,priority=110,ip,ct_state=+new+trk,reg14=0x1 actions=ct(commit,zone=NXM_NX_REG13[0..15]),resubmit(,30)"
+$ sudo ovs-ofctl add-flow br-ct "table=20,priority=10,ip actions=drop"
+$ sudo ovs-ofctl add-flow br-ct "table=40,priority=120,ip,ct_state=+est+trk actions=resubmit(,50)"
+$ sudo ovs-ofctl add-flow br-ct "table=40,priority=110,ip,ct_state=+new+trk,reg14=0x1 actions=ct(commit,zone=2001),resubmit(,50)"
+$ sudo ovs-ofctl add-flow br-ct "table=40,priority=10,ip actions=drop"
+$ sudo ovs-ofctl add-flow br-ct "table=50,priority=100,ip,dl_dst=00:00:00:00:00:0b actions=output:2"
+$ sudo ovs-ofctl add-flow br-ct "table=50,priority=100,ip,dl_dst=00:00:00:00:00:0a actions=output:1"
+```
+
+Now add the wrong table 30, the naive version that requires the packet to still be tracked, and read the whole pipeline back to confirm the rule is in place:
 
 ```bash
 $ sudo ovs-ofctl add-flow br-ct "table=30,priority=100,ip,ct_state=+trk actions=ct(table=40,zone=2001)"
 ```
 
-and trace an A to B packet. The tail of the trace shows the packet dying:
+Trace an A to B packet through it:
+
+```bash
+$ sudo ovs-appctl ofproto/trace br-ct "in_port=1,eth_src=00:00:00:00:00:0a,eth_dst=00:00:00:00:00:0b,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.20,icmp_type=8" -generate
+```
+
+The tail of the trace shows the packet dying:
 
 ```bash
 20. ct_state=+new+trk,ip,reg14=0x1, priority 110
@@ -708,7 +770,13 @@ B's reply comes in on port 2, so table 0 loads `reg14=0x2`, the wrong side to op
 
 ## Experiment 9: what the kernel caches for a dual-zone connection
 
-Every capture so far has been the OpenFlow view or the connection table. Now look at the datapath megaflow cache, the collapsed kernel form of this pipeline, which ties the lab back to Labs 11 through 16. Flush both the connection table and the datapath cache, send one clean ping, and dump the megaflows with masks shown.
+Every capture so far has been the OpenFlow view or the connection table. Now look at the datapath megaflow cache, the collapsed kernel form of this pipeline, which ties the lab back to Labs 11 through 16. Read these lines the same way Lab 18 taught: each field is `value/mask`, a mask of `(0/0)` means "wildcard, ignore this field," the `ufid:` prefix is just the entry's unique serial number, and the only fields that carry meaning here are `recirc_id`, `in_port`, `ct_zone`, `ct_state`, and the `actions:` at the end.
+
+Two encodings in these lines are worth refreshing from Lab 18 before you read them, because both are easy to misread. The first is the `ct_state` value and mask pair. Recall the bit values: `0x20` is `+trk` (tracked), `0x01` is `+new`, `0x02` is `+est` (established), and `0x08` is `+rpl` (reply direction). A field printed as `ct_state(0x21/0x23)` reads in two halves. The mask `0x23` is `0x20 | 0x02 | 0x01`, which names the three bits the flow inspects: tracked, established, and new. The value `0x21` is `0x20 | 0x01`, which says of those three bits, tracked and new are set and established is not. So `0x21/0x23` means "tracked, new, and not established," the exact signature of the first packet of a fresh connection. By the same reading, `0x22/0x22` is "tracked and established" and `0x2a/0x22` (which is `0x20 | 0x08 | 0x02`) is "tracked, established, reply direction." You will decode these three patterns repeatedly, so it is worth having them at hand.
+
+The second is a field you will see in the committed flows that is new to this lab: `ct_tuple4(...)`. This is the connection tuple conntrack matched the packet against once the flow is tracked. Its subfields are `src`, `dst`, `proto`, `tp_src`, and `tp_dst`. For a TCP or UDP flow those last two really are the transport source and destination ports. But the ping in this experiment is ICMP, which has no ports, so OVS reuses the two port slots to carry the ICMP type and code instead: in the lines below, `tp_src=8` is not source port 8, it is ICMP type 8, the echo request, and `tp_dst=0` is ICMP code 0. Read `ct_tuple4` for ICMP as addresses plus type and code, not addresses plus ports.
+
+Flush both the connection table and the datapath cache, send one clean ping, and dump the megaflows with masks shown.
 
 ```bash
 $ sudo ovs-appctl dpctl/flush-conntrack
