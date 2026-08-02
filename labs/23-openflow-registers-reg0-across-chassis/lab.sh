@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# lab.sh for Lab 22: OpenFlow registers, reg0, and the tunnel boundary.
+# lab.sh for Lab 23: OpenFlow registers, reg0, and the tunnel boundary.
 #
 # Instructor use only. Students never run this file; they type the commands
 # from LAB.md by hand so they observe each command and its output in context.

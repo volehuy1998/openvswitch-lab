@@ -1,4 +1,4 @@
-# Lab 22: OpenFlow registers, `reg0`, and the boundary a packet cannot carry across a tunnel
+# Lab 23: OpenFlow registers, `reg0`, and the boundary a packet cannot carry across a tunnel
 
 This lab teaches one small, sharp OpenFlow action and follows it all the way to a surprising consequence. The action is this:
 
@@ -6,9 +6,21 @@ This lab teaches one small, sharp OpenFlow action and follows it all the way to 
 actions=load:0x1->NXM_NX_REG0[]
 ```
 
-Read aloud, that says "write the value 1 into register 0." A register is a scratch pad that travels with a packet as it walks the pipeline. By the end of this lab you will know exactly what that scratch pad is, how to write single bits or whole values into it, how it survives the conntrack recirculation you met in Labs 18 through 20, and, most importantly, the one thing it cannot do: cross a tunnel to another switch. That last fact is not a limitation to work around; it is the reason a system like OVN computes its register values fresh on every chassis, and you will prove it live across two real hosts.
+Read aloud, that says "write the value 1 into register 0." A register is a scratch pad that travels with a packet as it walks the pipeline.
 
-This lab is the direct sequel to Lab 21. It reuses the same two-chassis Geneve testbed you built there: two physical hosts, one Geneve tunnel between them, one overlay tenant subnet. If the words underlay, overlay, VNI, `ct()`, `recirc_id`, zone, or `ct_state` are not yet automatic for you, read Labs 18 through 21 first, because this lab leans on all of them and reintroduces only what is new.
+By the end of this lab you will know how a register survives the conntrack recirculation you met in Labs 18 through 20, and, most importantly, what happens to it at a tunnel: a register is never itself serialized onto the wire, so a packet arriving from the tunnel on the far chassis always starts with every register at zero.
+
+State that precisely, because the imprecise version of this sentence is a trap. It is not that OVS is incapable of moving a decision between chassis. Geneve was designed to carry metadata in option TLVs, and OVS exposes mapped `tun_metadata` fields for exactly that purpose. What is true is narrower and is what you will measure here: a register is not automatically carried, and a plain Geneve port configured with nothing but `options:key=42`, which is what this testbed builds, puts no register content on the wire at all. To move a value across, you must deliberately encode it into something that is transmitted.
+
+That distinction is the reason a system like OVN both recomputes its chassis-local flags on every chassis and, separately, goes to real trouble to serialize the specific values that must survive the hop. You will prove the first half live across two real hosts.
+
+This is an advanced lab, and it has two prerequisites rather than one.
+
+Read Lab 22 first. That lab teaches the register itself from zero on a single bridge: writing whole registers and bit slices, the difference between an exact match and a masked match, the `move` action, the `xreg` overlap, and the switch boundary measured with a patch port. This lab assumes all of it and does not reteach any of it. If you have not written a `load:` action before, start there, because everything below uses registers as a tool rather than explaining them.
+
+Read Labs 18 through 21 as well. This lab reuses the two-chassis Geneve testbed built in Lab 21: two physical hosts, one Geneve tunnel between them, one overlay tenant subnet. If the words underlay, overlay, VNI, `ct()`, `recirc_id`, zone, or `ct_state` are not yet automatic for you, read those labs first, because this one leans on all of them and reintroduces only what is new.
+
+What this lab adds is the boundary question. Lab 22 measured a register dying at a patch port between two bridges on one machine. Here the boundary is a tunnel between two physical machines, and the question becomes what you must do instead when a value genuinely has to reach the far chassis.
 
 Everything below is a live capture from the two switches on this testbed at OVS 2.17.9, built from source on both hosts. Source citations point into the OVS tree checked out at tag v2.17.9. Paths are given relative to the tree, for example `include/openvswitch/meta-flow.h:986`.
 
@@ -18,13 +30,21 @@ Everything below is a live capture from the two switches on this testbed at OVS 
 
 You have used per-packet scratch state on a Cisco box, even if you never called it that.
 
-When a Cisco router classifies a packet, it often stamps an internal label on it that later stages read. A `qos-group` set by one class-map and matched by a later policy-map is exactly this: a number attached to the packet inside the box, invisible on the wire, used only to carry a decision from the stage that made it to the stage that acts on it. A `table-map`, an internal VRF identifier selected on ingress, or the `fwd-class` on some platforms are the same idea. The router decides something early ("this came from the guest interface," "this is web traffic," "this belongs to VRF RED"), writes it into an internal field, and consults it later without having to redo the classification.
+When a Cisco router classifies a packet, it often stamps an internal label on it that later stages read. Under the Modular QoS CLI, a policy-map class can set a `qos-group`, and a later QoS policy can match that `qos-group`. (The class-map does the classifying; the action that sets the value lives in the policy-map. The distinction matters when you go looking for the configuration.) The result is a number attached to the packet inside the box, invisible on the wire, used only to carry a decision from the stage that made it to the stage that acts on it. The router decides something early ("this came from the guest interface," "this is web traffic"), writes it into an internal field, and consults it later without having to redo the classification.
 
-Two properties of that Cisco scratch state matter here, and they carry over to OVS exactly.
+Two properties of that Cisco scratch state matter here. They are a useful first approximation to OVS rather than an exact correspondence, and the places where the approximation breaks are worth naming before you rely on it.
 
-First, the scratch state travels with the packet through the box but is not a header field. It lives in the platform's per-packet metadata, not in the Ethernet, IP, or TCP headers. Nothing about it is on the wire.
+First, the scratch state travels with the packet through the box but is not a header field. It lives in the platform's per-packet metadata, not in the Ethernet, IP, or TCP headers. Nothing about it is on the wire. This property does carry over to OVS exactly, and it is the foundation of the whole lab.
 
 Second, and following directly from the first, the scratch state does not survive leaving the box. When the router forwards the packet out an interface, the `qos-group` is gone. The next router sees a fresh packet and, if it wants a similar decision, must classify it again from scratch. The only way to carry a decision to the next hop is to write it into something that is on the wire: a DSCP value, a VLAN tag, an MPLS label, a tunnel header field.
+
+Where the analogy stops being safe:
+
+A `qos-group` is a single-purpose value consumed by the QoS engine, set as one whole integer. An OpenFlow register is general-purpose, means whatever the pipeline author decides, and can be written and matched one bit at a time. Lab 22 built that bit-level behavior up from scratch.
+
+The scope word "box" is wrong for OVS, and imprecise enough to cause real errors. An OVS register is scoped to one traversal of one OpenFlow switch, not to a physical machine. A single host commonly runs several bridges, and a register does not survive the hop from one bridge to the next even though the packet never left the machine. Lab 22 measured exactly that with a patch port. Throughout this lab, read "switch" or "pipeline" and not "host."
+
+The behavior of Cisco internal metadata across an ASIC recirculation is platform-specific, and on many platforms it is cleared. Do not carry an assumption in either direction. Experiment 4 measures what OVS actually does across a `ct()` recirculation, and the answer there is a measurement rather than an inheritance from the analogy.
 
 An OpenFlow register is precisely this per-packet scratch state, exposed as a field you can `load` and `match` by hand. `reg0` is the first of sixteen such registers. This lab is the story of those two Cisco properties, made literal and proven with live captures: a register travels with the packet inside one switch (across tables, and even across the conntrack recirculation), and a register does not cross the tunnel to the other switch, because it is not a header field. To carry a value to the far chassis you must put it in something that is on the wire, and in this testbed the only such thing is the Geneve VNI.
 
@@ -278,9 +298,11 @@ Megaflow: recirc_id=0,eth,ip,in_port=1,nw_ecn=0,nw_frag=no
 Datapath actions: set(tunnel(tun_id=0x2a,dst=10.99.99.249,ttl=64,tp_dst=6081,flags(df|key))),3
 ```
 
-Follow the packet. In table 0 it matches the ingress rule, runs `load:0x1->NXM_NX_REG0[]`, and resubmits to table 10. In table 10 it now matches `reg0=0x1`, because the load in the previous table set register 0 to 1, and it is output to port 10, the Geneve tunnel (the trace annotates this as `output to kernel tunnel`). The single most important line is the one that begins `Final flow:`. It lists the packet's fields at the end of translation, and it now includes `reg0=0x1`. That is the register you wrote, visible on the packet. It was not there when the packet entered (the `Flow:` line at the top has no `reg0`), and the `load` action put it there.
+Follow the packet. In table 0 it matches the ingress rule, runs `load:0x1->NXM_NX_REG0[]`, and resubmits to table 10. In table 10 it now matches `reg0=0x1`, because the load in the previous table set register 0 to 1, and it is output to port 10, the Geneve tunnel (the trace annotates this as `output to kernel tunnel`). The single most important line is the one that begins `Final flow:`. It reports the translation state at the end of the pipeline, and it now includes `reg0=0x1`, where the opening `Flow:` line had no `reg0` at all. The `load` action is what put it there.
 
-This is the whole of `load:0x1->NXM_NX_REG0[]`: it attaches a value to the packet that a later table can test. It is a note the ingress table writes for the policy table to read.
+Be careful about what `Final flow:` is. It is a formatted view of `ovs-vswitchd`'s internal translation state, not a description of bytes in a frame. No register is ever attached to a packet buffer and no packet capture on the wire will ever show you one. Lab 22 demonstrated the difference sharply: a packet crossing a patch port carried `reg0=0xabcd` in the `Final flow:` line while the receiving bridge matched `reg0=0`, because the receiving pipeline genuinely started from zero. Read `Final flow:` as "what translation ended up computing," not as "what the packet is carrying."
+
+With that caveat stated, this is the whole of `load:0x1->NXM_NX_REG0[]`: it records a value that a later table in this same pipeline can test. It is a note the ingress table writes for the policy table to read.
 
 ---
 
@@ -367,7 +389,11 @@ Notice the structure. Table 0 has two ingress rules. A packet arriving on `in_po
 
 ## Experiment 4: the register survives the `ct()` recirculation
 
-In Lab 20 you proved, from the `frozen_metadata` structure in the source, that registers, metadata, and the input port survive a conntrack recirculation while the `ct_state` fields are cleared and recomputed. This experiment shows that survival directly for `reg0`, using the pipeline from Experiment 3. Trace a new ICMP request from VM-A:
+In Lab 20 you proved, from the `frozen_metadata` structure in the source, that registers, metadata, and the input port are checkpointed across a conntrack recirculation, while the conntrack fields are supplied fresh by the lookup. This experiment shows that for `reg0`, using the pipeline from Experiment 3.
+
+One clarification on the mechanism before reading the output, because the loose description of `ct()` will mislead you later. It is tempting to picture one packet whose `ct_state` is erased and then refilled. The documented model is a fork: a non-committing `ct()` sends a copy of the packet to the connection tracker and reinjects it into the pipeline at the specified table with conntrack metadata now populated, while ordinary pipeline metadata such as the registers is restored from the frozen checkpoint. It is a reinjection with a restored context, not an in-place edit of one packet's fields.
+
+The evidence below comes from `ofproto/trace`, which is a simulator: it walks a hypothetical packet through the pipeline and prints the translation. It shows the logic faithfully and it is not proof that a real packet moved. Experiments 8 and 10 supply live evidence, from flow counters and from the debug log respectively. Trace a new ICMP request from VM-A:
 
 ```bash
 $ sudo ovs-appctl ofproto/trace br-int "in_port=1,eth_src=00:00:00:00:00:0a,eth_dst=00:00:00:00:00:0b,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.20,icmp_type=8"
@@ -414,7 +440,9 @@ Datapath actions: ct(commit,zone=1001),set(tunnel(tun_id=0x2a,dst=10.99.99.249,t
 
 Read this in two halves, split by the recirculation banner. In the first half the packet enters table 0, sets `reg0` bit 0, reaches table 10, and hits `ct()`. As in every conntrack lab, `ct()` cannot finish in place: it freezes the packet, runs the connection lookup, and resumes the pipeline at a new `recirc_id`, here `0x14`. Crucially, look at the `Flow:` line in the second half, the resumed pass. It still reads `reg0=0x1`. The register you set before the recirculation is intact after it. Then in table 20 the resumed packet matches `ct_state=+new+trk,reg0=0x1`, exactly the local-origin-new-connection rule, and is committed and forwarded.
 
-This is the same lesson Lab 20 drew from the source, now visible on a live packet: registers are checkpointed across the freeze and thaw, while the conntrack state is cleared and rebuilt by the lookup. That is precisely why a decision made in table 0, before `ct()` ever runs, is still readable in table 20, after the recirculation. The register carries the ingress decision across the one boundary inside the switch that erases the conntrack fields.
+This is the same lesson Lab 20 drew from the source, now visible in the translation: registers are checkpointed across the freeze and thaw, while the conntrack fields are supplied by the lookup on the reinjected copy. That is precisely why a decision made in table 0, before `ct()` ever runs, is still readable in table 20, after the recirculation. The register carries the ingress decision across the one boundary inside the switch where the conntrack fields are replaced.
+
+Note the scope of what was just shown, so it does not get overextended. The register survived a recirculation inside a single pipeline. That is a different boundary from the switch boundary Lab 22 measured with a patch port, and different again from the tunnel boundary Experiment 5 is about to measure. Surviving one of these implies nothing about the others; each has to be measured on its own.
 
 ---
 
@@ -513,15 +541,27 @@ Crossing the tunnel is governed by a completely different piece of code, and the
         nl_msg_put_be64(a, OVS_TUNNEL_KEY_ATTR_ID, tun_key->tun_id);
 ```
 
-That `tun_id` is the VNI. It, along with the source and destination underlay addresses and a few flags, is what the Geneve encapsulation carries. There is no code path here that copies a register into the tunnel, because a bare Geneve port has nowhere to put it: the Geneve header carries a VNI and, optionally, type-length-value option fields, and OVS with a plain `key=` configuration writes only the VNI. This is the difference, stated in code: registers live in the frozen-metadata checkpoint that is restored within one switch, and the tunnel action serializes only the VNI onto the wire.
+Two cautions about reading that line. It is the userspace-to-datapath representation, a Netlink attribute telling the datapath what tunnel key to use; it is not itself the code that lays bytes into a Geneve header. And `tun_id` is a generic 64-bit field in OVS, while the Geneve VNI is 24 bits, so the tunnel implementation maps the relevant low bits rather than copying all 64.
 
-This is also the exact reason OVN, which does need per-port register values on the far chassis, goes to the trouble of encoding them into Geneve TLV options rather than relying on the registers themselves. It cannot rely on the registers, for the same reason you just measured: they do not cross. When you build only a plain `key=` Geneve port, as in this lab, the far side always starts from `reg0=0`.
+What the line does establish is the shape of the interface: the tunnel key attributes are how a value reaches the wire, and the surrounding function writes tunnel id, underlay addresses, ToS, TTL, and flags. Read the whole of `tun_key_to_attr()` and you will find no attribute that carries a register, because there is none to carry. This is the difference, stated in code: registers live in the frozen-metadata checkpoint that is restored within one switch, and the tunnel action serializes tunnel key fields onto the wire.
+
+Now the part that is easy to state too strongly. The correct conclusion is that a register is not *automatically* serialized, and that a plain `key=`-only Geneve port such as this testbed's carries no register content whatsoever. It is not that OVS lacks any means to move a value between chassis. The Geneve header can carry type-length-value option fields, and OVS exposes those to the pipeline as mapped `tun_metadata` fields, declared alongside the registers in `include/openvswitch/meta-flow.h:617`:
+
+```c
+    MFF_TUN_METADATA0,
+```
+
+There are sixty-four of them. A pipeline that maps a TLV option and copies register content into it is putting that content on the wire deliberately, and the far side can read it back out. That is a different thing from a register crossing on its own, which never happens.
+
+This is precisely what a system like OVN does, and it does both halves rather than one. It recomputes chassis-local decisions, such as conntrack zone selection and local-origin flags, freshly on each chassis, for the same reason you are measuring here. And for the metadata that genuinely must survive the hop, it serializes explicitly: the logical datapath in the VNI, and logical ingress and egress port identifiers in a Geneve TLV option. When you build only a plain `key=` Geneve port, as in this lab, nothing is serialized beyond the VNI and the far side always starts from `reg0=0`.
+
+One more limit of this testbed worth naming. The Geneve port here is configured `options:key=42`, a fixed value, so every packet crosses with the same VNI. The VNI demonstrates that a wire-visible field persists across the tunnel while a register does not, and that is all it demonstrates. A fixed VNI cannot carry a per-packet decision such as "this is web traffic," and in real designs the VNI identifies the overlay datapath rather than transporting flags. Carrying per-packet state is what the TLV options above are for.
 
 ---
 
 ## Experiment 7: many flags in one register
 
-A 32-bit register is rarely one number. It is usually a row of independent one-bit flags, each set by whichever stage learns that fact and read by whichever stage needs it. This is how OVN uses `reg0`: individual bits carry decisions such as "this connection must be committed" or "this needs network address translation," set in one logical stage and tested in another. Build a small version with two independent flags: bit 0 for local origin, as before, and bit 1 for "this is web traffic," meaning TCP to port 80.
+A 32-bit register is rarely one number. It is usually a row of independent one-bit flags, each set by whichever stage learns that fact and read by whichever stage needs it. Production controllers use registers this way, carrying decisions such as "this connection must be committed" or "this needs network address translation" from the logical stage that decides them to the stage that acts on them. (Which specific register and which specific bit carries which meaning is a property of a particular controller at a particular version, not a fixed part of OVS. Do not memorize a bit assignment from any document, including this one, as though it were an API.) Build a small version with two independent flags: bit 0 for local origin, as before, and bit 1 for "this is web traffic," meaning TCP to port 80.
 
 On Chassis A:
 
@@ -680,7 +720,46 @@ The teaching point that makes this lab cohere: the very same packet is "local or
 
 ## Experiment 9: the register is userspace-only, absent from the kernel key
 
-The register lives in `ovs-vswitchd`, the userspace daemon that runs the OpenFlow pipeline. The kernel datapath, the fast-path cache you studied in Labs 11 through 20, does not know about registers at all. When the daemon finishes translating a packet, the register has already done its job of steering the packet through the tables, and it is not part of the megaflow the daemon installs into the kernel. Prove it with the datapath cache from the last experiment's traffic.
+The register lives in `ovs-vswitchd`, the userspace daemon that runs the OpenFlow pipeline. In the Linux kernel datapath used here, registers are not datapath key fields at all. When the daemon finishes translating a packet, the register has already done its job of steering the packet through the tables, and what gets installed into the kernel is the resulting set of concrete field dependencies, not the register.
+
+Establish that from the datapath's own schema first, because the grep below cannot establish it. The set of things a Linux datapath flow key can contain is a fixed enumeration, `enum ovs_key_attr`, declared in the kernel UAPI header carried in the OVS tree at `datapath/linux/compat/include/linux/openvswitch.h:358`:
+
+```c
+enum ovs_key_attr {
+	OVS_KEY_ATTR_UNSPEC,
+	OVS_KEY_ATTR_ENCAP,	/* Nested set of encapsulated attributes. */
+	OVS_KEY_ATTR_PRIORITY,  /* u32 skb->priority */
+	OVS_KEY_ATTR_IN_PORT,   /* u32 OVS dp port number */
+	OVS_KEY_ATTR_ETHERNET,  /* struct ovs_key_ethernet */
+	OVS_KEY_ATTR_VLAN,	/* be16 VLAN TCI */
+	OVS_KEY_ATTR_ETHERTYPE,	/* be16 Ethernet type */
+	OVS_KEY_ATTR_IPV4,      /* struct ovs_key_ipv4 */
+	OVS_KEY_ATTR_IPV6,      /* struct ovs_key_ipv6 */
+	OVS_KEY_ATTR_TCP,       /* struct ovs_key_tcp */
+	OVS_KEY_ATTR_UDP,       /* struct ovs_key_udp */
+	OVS_KEY_ATTR_ICMP,      /* struct ovs_key_icmp */
+	OVS_KEY_ATTR_ICMPV6,    /* struct ovs_key_icmpv6 */
+	OVS_KEY_ATTR_ARP,       /* struct ovs_key_arp */
+	OVS_KEY_ATTR_ND,        /* struct ovs_key_nd */
+	OVS_KEY_ATTR_SKB_MARK,  /* u32 skb mark */
+	OVS_KEY_ATTR_TUNNEL,    /* Nested set of ovs_tunnel attributes */
+	OVS_KEY_ATTR_SCTP,      /* struct ovs_key_sctp */
+	OVS_KEY_ATTR_TCP_FLAGS,	/* be16 TCP flags. */
+	OVS_KEY_ATTR_DP_HASH,   /* u32 hash value. Value 0 indicates the hash
+	OVS_KEY_ATTR_RECIRC_ID, /* u32 recirc id */
+	OVS_KEY_ATTR_MPLS,      /* array of struct ovs_key_mpls.
+	OVS_KEY_ATTR_CT_STATE,	/* u32 bitmask of OVS_CS_F_* */
+	OVS_KEY_ATTR_CT_ZONE,	/* u16 connection tracking zone. */
+	OVS_KEY_ATTR_CT_MARK,	/* u32 connection tracking mark */
+	OVS_KEY_ATTR_CT_LABELS,	/* 16-octet connection tracking labels */
+	OVS_KEY_ATTR_CT_ORIG_TUPLE_IPV4,   /* struct ovs_key_ct_tuple_ipv4 */
+	OVS_KEY_ATTR_CT_ORIG_TUPLE_IPV6,   /* struct ovs_key_ct_tuple_ipv6 */
+	OVS_KEY_ATTR_NSH,       /* Nested set of ovs_nsh_key_* */
+```
+
+Read the whole list. There is an attribute for the input port, for conntrack state, zone, mark and labels, for the tunnel, for the recirculation id, for the skb mark. There is no attribute for a register, and there is no room for one: the datapath can only match on what this enumeration defines.
+
+That is the actual proof, and it is a structural one. The command below is corroboration that the running system behaves the way the schema says, and nothing more. Be honest with yourself about what a grep can show here: the datapath dump formatter has no register field to print, so searching its output for `reg0` could not have found one even if registers did cross into the kernel. A negative result from a tool that cannot express the positive result is weak evidence on its own. It is worth running because it confirms the schema and the running daemon agree, not because it independently establishes anything.
 
 With the Experiment 8 pipeline still in place, flush and send one ping, then dump the Chassis B datapath flows and search for the string `reg0`:
 
@@ -697,9 +776,15 @@ $ grep "in_port(genev_sys_6081)" /tmp/lab22_keys.txt | head -1
 ufid:32f5fc26-4097-48f1-a921-f6cd81e00eaf, recirc_id(0),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.250,dst=10.99.99.249,ttl=0/0,flags(-df-csum+key)),in_port(genev_sys_6081),skb_mark(0/0),ct_state(0/0),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:00/00:00:00:00:00:00,dst=00:00:00:00:00:0b),eth_type(0x0800),ipv4(src=0.0.0.0/0.0.0.0,dst=0.0.0.0/0.0.0.0,proto=0/0,tos=0/0,ttl=0/0,frag=no), packets:1, bytes:98, used:0.008s, dp:ovs, actions:b-br
 ```
 
-The key holds `tunnel(tun_id=0x2a,...)`, the real header field that crossed the wire, and `in_port(genev_sys_6081)`, the Geneve device the decapsulated packet arrived on. It does not hold `reg0`, because a register is never a datapath match field. This closes the loop with Experiment 5 from the other direction: not only does the register fail to cross the tunnel, it does not even exist at the kernel layer. It is a pure pipeline-translation construct in userspace. Its influence reaches the kernel only indirectly, as the set of concrete packet fields the daemon decided the flow must match on.
+The key holds `tunnel(tun_id=0x2a,...)`, the real header field that crossed the wire, and `in_port(genev_sys_6081)`, the Geneve device the decapsulated packet arrived on. Every attribute in it comes from the `OVS_KEY_ATTR_*` enumeration above, and none of them is a register.
 
-This is the same fact you can confirm from the register definition in Experiment 6: `reg<N>` has an NXM name for use in OpenFlow matches, but the datapath flow key is built from the physical and metadata fields of the packet, and registers are not among them.
+State the conclusion carefully, because there is a stronger version of it that is not true.
+
+What is true: in this Linux kernel datapath, a register is not a datapath key field. `ovs-vswitchd` resolves the register's effects during OpenFlow translation, and the flow it installs contains the concrete packet fields that the register-reading rules caused the pipeline to depend on, plus the actions, plus any `recirc_id` needed. That is why the register drove the entire policy decision and still appears nowhere in the key.
+
+What is not true is the tempting generalization that a register is therefore "a userspace-only thing" by definition. Register semantics are defined by OpenFlow, not by any one datapath. OVS also ships a userspace datapath, which makes "userspace versus kernel" a poor synonym for "OpenFlow versus datapath." And the kernel is not entirely uninformed about pipeline state: `OVS_KEY_ATTR_RECIRC_ID` appears in that enumeration, and a `recirc_id` is precisely an index into userspace frozen state that, as Experiment 6 showed, contains the registers. The kernel does not see the register, but its execution after a recirculation is bound to the frozen context the register lives in.
+
+So the accurate summary is about this implementation rather than about the nature of registers: for the Linux kernel datapath, registers are absent from the flow key, and their influence arrives instead as the concrete fields, actions, and recirculation identifiers the daemon computed.
 
 ---
 
