@@ -8,9 +8,12 @@
 # instructor can capture output and reset both machines between experiments.
 #
 # This is a TWO-CHASSIS lab, identical in shape to Lab 21:
-#   Chassis A = 10.99.99.250 (ens36), local VM-A 10.0.0.10, geneve -> .249
-#   Chassis B = 10.99.99.249 (ens36), local VM-B 10.0.0.20, geneve -> .250
-# The Geneve tunnel rides ens36; SSH/control rides ens33 (management).
+#   Chassis A: ens36 underlay 10.99.99.250, ens33 mgmt 192.168.1.250,
+#              local VM-A 10.0.0.10, geneve -> .249, conntrack zone 1001
+#   Chassis B: ens36 underlay 10.99.99.249, ens33 mgmt 192.168.1.249,
+#              local VM-B 10.0.0.20, geneve -> .250, conntrack zone 2001
+# The Geneve tunnel rides ens36. SSH/control rides ens33. Never put an ens33
+# address in a tunnel option, and never SSH to a 10.99.99.x address.
 #
 # The script auto-detects which chassis it is running on by its ens36 address
 # and builds that chassis's half. Run it once on each host. The pipelines
@@ -43,11 +46,13 @@ case "$ENS36_IP" in
         CHASSIS="A"; LOCAL_PORT="a-br"; LOCAL_NS="ns-a"; LOCAL_VETH="a-ns"
         LOCAL_MAC="00:00:00:00:00:0a"; LOCAL_IP="10.0.0.10"
         PEER_MAC="00:00:00:00:00:0b"; PEER_IP="10.0.0.20"; REMOTE_UNDERLAY="10.99.99.249"
+        CT_ZONE=1001; MGMT_IP="192.168.1.250"
         ;;
     10.99.99.249)
         CHASSIS="B"; LOCAL_PORT="b-br"; LOCAL_NS="ns-b"; LOCAL_VETH="b-ns"
         LOCAL_MAC="00:00:00:00:00:0b"; LOCAL_IP="10.0.0.20"
         PEER_MAC="00:00:00:00:00:0a"; PEER_IP="10.0.0.10"; REMOTE_UNDERLAY="10.99.99.250"
+        CT_ZONE=2001; MGMT_IP="192.168.1.249"
         ;;
     *)
         echo "ens36 address '$ENS36_IP' is neither 10.99.99.250 (A) nor 10.99.99.249 (B)."
@@ -68,7 +73,12 @@ baseline () {
 
 up () {
     echo "building chassis $CHASSIS: $BR + $LOCAL_NS ($LOCAL_IP) + geneve gnv0 -> $REMOTE_UNDERLAY"
-    sudo ovs-vsctl add-br "$BR"
+    # fail_mode=secure in the SAME transaction as add-br. An unset fail mode
+    # means standalone (vswitchd/bridge.c:3997-4003), and a standalone bridge
+    # with no controller installs a visible priority-0 NORMAL catch-all rule
+    # (ofproto/connmgr.c:1881-1897), which would forward by MAC learning and
+    # invalidate the lab's "nothing forwards until you write a rule" baseline.
+    sudo ovs-vsctl add-br "$BR" -- set Bridge "$BR" fail_mode=secure
 
     sudo ip netns add "$LOCAL_NS"
     sudo ip link add "$LOCAL_VETH" type veth peer name "$LOCAL_PORT"
@@ -94,10 +104,18 @@ up () {
 
 down () {
     sudo ovs-vsctl --if-exists del-br "$BR"
+    # Deleting the namespace removes the veth end inside it, which removes its
+    # peer from the bridge, so no explicit link delete is needed.
     sudo ip netns del "$LOCAL_NS" 2>/dev/null || true
-    sudo ip link del "$LOCAL_PORT" 2>/dev/null || true
-    sudo ovs-appctl dpctl/flush-conntrack 2>/dev/null || true
-    echo "chassis $CHASSIS torn down"
+    # Flush only this chassis's zone. An unqualified flush-conntrack would
+    # delete every OVS conntrack zone on the host.
+    sudo ovs-appctl dpctl/flush-conntrack "zone=$CT_ZONE" 2>/dev/null || true
+    # Restore the debug lens; these are runtime-only settings that nothing else
+    # puts back, and leaving dpif at dbg with its rate limiter off fills the disk.
+    debug_off
+    sudo ovs-appctl vlog/enable-rate-limit dpif 2>/dev/null || true
+    sudo rm -f /tmp/lab23_keys.txt
+    echo "chassis $CHASSIS torn down (zone $CT_ZONE flushed, logging restored)"
 }
 
 debug_on () {
