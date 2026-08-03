@@ -6,10 +6,16 @@
 # from LAB.md directly so that they read each one and see its output in
 # context.
 #
-# Single bridge, three namespaces, no tunnel and no conntrack. Experiment 8
+# Single bridge, four namespaces, no tunnel and no conntrack. Experiment 8
 # additionally builds a second bridge (br-reg2) joined by a patch port, to
 # measure the register reset at the OpenFlow switch boundary; teardown removes
 # both bridges.
+#
+# Ports 1 (v-a) and 2 (v-b) are the two trusted sources in Experiment 9, port 3
+# (v-c) is the untrusted source, and port 4 (v-d) is the dedicated egress. The
+# fourth port matters: OVS suppresses an ordinary output back to the packet's
+# own ingress port, so reusing port 2 as the egress would silently drop the
+# port-2 packet and break the experiment's conclusion.
 #
 # Usage:
 #   sudo ./lab.sh up        build the topology
@@ -20,7 +26,7 @@ set -euo pipefail
 
 BRIDGE=br-reg
 BRIDGE2=br-reg2
-NAMESPACES=(a b c)
+NAMESPACES=(a b c d)
 
 require_root() {
     if [[ $EUID -ne 0 ]]; then
@@ -44,6 +50,7 @@ up() {
     ovs-vsctl set Interface v-a ofport_request=1
     ovs-vsctl set Interface v-b ofport_request=2
     ovs-vsctl set Interface v-c ofport_request=3
+    ovs-vsctl set Interface v-d ofport_request=4
 
     ip netns exec ns-a ip addr add 10.0.0.10/24 dev p-a
     ip netns exec ns-a ip link set p-a address 00:00:00:00:00:0a
@@ -57,7 +64,11 @@ up() {
     ip netns exec ns-c ip link set p-c address 00:00:00:00:00:0c
     ip netns exec ns-c ip link set p-c up
 
-    echo "Topology up. Ports: 1=v-a 2=v-b 3=v-c"
+    ip netns exec ns-d ip addr add 10.0.0.40/24 dev p-d
+    ip netns exec ns-d ip link set p-d address 00:00:00:00:00:0d
+    ip netns exec ns-d ip link set p-d up
+
+    echo "Topology up. Ports: 1=v-a 2=v-b 3=v-c 4=v-d"
     ovs-vsctl show
 }
 
