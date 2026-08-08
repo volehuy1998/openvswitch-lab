@@ -262,6 +262,28 @@ CT orig tuple for IPv6: Yes
 IPv6 ND Extension: No
 ```
 
+## Enough register syntax to read this lab
+
+The experiments below write and match a register several times before Lab 23 teaches the mechanism properly. That is deliberate: this lab is about whether a carrier is needed at all, and Lab 23 is where you learn to use one. But you cannot read an experiment whose syntax is opaque, so here is the minimum, with the promise that Lab 23 proves every claim in it with its own experiments.
+
+A numbered register is 32 bits of scratch space that lives for one pipeline traversal. There are sixteen of them, `reg0` through `reg15`, declared at `include/openvswitch/flow.h:33` and stored as `uint32_t regs[FLOW_N_REGS]` at `:104`. Every one starts at zero for a fresh packet.
+
+Four notations appear below.
+
+Writing the whole register. `set_field:0x1->reg0` puts the value 1 into all 32 bits of `reg0`.
+
+Writing part of it. `reg0[0]` names bit 0 alone, so `check_pkt_larger(200)->reg0[0]` sets that single bit and leaves the other 31 untouched. The general form is `reg0[start..end]`, and `reg0[]` with empty brackets means the whole register.
+
+Matching exactly. `reg0=0x1` requires the entire 32-bit register to equal 1: bit 0 set and all thirty-one other bits clear.
+
+Matching with a mask. `reg0=0x1/0x1` is written `value/mask`. The mask selects which bits to examine and the value says what those bits must be, so this one tests bit 0 alone and ignores the rest. If you are coming from Cisco, note the polarity is the opposite of an ACL wildcard mask: here a 1 in the mask means compare this bit, not ignore it. Lab 23 Experiment 3 is built around that reversal because it is the single easiest thing to get backwards.
+
+The distinction between the last two matters more than it looks. `reg0=0x1` and `reg0=0x1/0x1` behave identically while only bit 0 is ever used, and diverge the moment some other stage writes a different bit. An exact match on a shared register is a latent bug that appears when an unrelated part of the pipeline starts using the same field. Lab 23 demonstrates it live.
+
+OpenFlow `metadata` appears too, and reads the same way: it is a single 64-bit scratch field rather than one of sixteen, documented at `include/openvswitch/meta-flow.h:685-699`, so `metadata=0x1/0x1` and `OXM_OF_METADATA[0]` mean for that field exactly what the register forms mean for a register.
+
+That is everything you need to follow the experiments. Do not try to learn register discipline from this lab; learn it from Lab 23, which allocates bits deliberately, shows the failure modes, and measures where a register's value survives.
+
 ## How to read the evidence
 
 Each experiment states a prediction, gives commands and complete captured output, names the evidence type, and names a falsifier.
