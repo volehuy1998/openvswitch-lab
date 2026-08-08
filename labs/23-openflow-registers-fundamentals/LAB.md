@@ -1090,31 +1090,55 @@ $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-appctl dpctl/del-flows
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x22040101,table=0,priority=100,ip,in_port=1 actions=check_pkt_larger(200)->NXM_NX_REG0[0],resubmit(,1)
-cookie=0x22040102,table=1,priority=100,ip,reg0=0x1/0x1 actions=output:3
-cookie=0x22040103,table=1,priority=100,ip,reg0=0x0/0x1 actions=output:4
-cookie=0x22040104,table=1,priority=0 actions=drop
+cookie=0x23040101,table=0,priority=100,ip,in_port=1 actions=check_pkt_larger(200)->NXM_NX_REG0[0],resubmit(,1)
+cookie=0x23040102,table=1,priority=100,ip,reg0=0x1/0x1 actions=output:3
+cookie=0x23040103,table=1,priority=100,ip,reg0=0x0/0x1 actions=output:4
+cookie=0x23040104,table=1,priority=0 actions=drop
 EOF
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x22040101, duration=0.509s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip,in_port=1 actions=check_pkt_larger(200)->NXM_NX_REG0[0],resubmit(,1)
- cookie=0x22040102, duration=0.509s, table=1, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip,reg0=0x1/0x1 actions=output:3
- cookie=0x22040103, duration=0.509s, table=1, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip,reg0=0/0x1 actions=output:4
- cookie=0x22040104, duration=0.509s, table=1, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+ cookie=0x23040101, duration=0.508s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip,in_port=1 actions=check_pkt_larger(200)->NXM_NX_REG0[0],resubmit(,1)
+ cookie=0x23040102, duration=0.508s, table=1, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip,reg0=0x1/0x1 actions=output:3
+ cookie=0x23040103, duration=0.508s, table=1, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip,reg0=0/0x1 actions=output:4
+ cookie=0x23040104, duration=0.508s, table=1, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
 ```
 
-`check_pkt_larger(200)` sets `reg0[0]` when the packet is larger than 200 bytes. Send one 60-byte frame, which is unambiguously smaller, so only the `reg0=0/0x1` rule can be correct for it:
+`check_pkt_larger(200)` sets `reg0[0]` when the packet is larger than 200 bytes. Send one 60-byte frame, which is unambiguously smaller, so only the `reg0=0/0x1` rule can be correct for it.
+
+`packet-out` takes the frame as hexadecimal bytes, so build one explicitly rather than copying a hex string you cannot check. Sixty bytes is the minimum Ethernet frame: a 14-byte header, a 20-byte IPv4 header, and 26 bytes of payload. The IPv4 total-length field must agree with the payload you actually attach, and the header checksum must be correct, or the switch will not parse it as `ip` and the table 0 rule will never match:
 
 ```bash
+$ small=$(python3 - <<'PYTHON'
+import struct
+
+def ipv4_csum(header):
+    total = sum(struct.unpack("!10H", header))
+    while total >> 16:
+        total = (total & 0xFFFF) + (total >> 16)
+    return (~total) & 0xFFFF
+
+payload = b"\x00" * 26
+header = struct.pack("!BBHHHBBH4s4s", 0x45, 0, 20 + len(payload), 1, 0, 64, 6, 0,
+                     bytes([10, 0, 0, 10]), bytes([10, 0, 0, 20]))
+header = header[:10] + struct.pack("!H", ipv4_csum(header)) + header[12:]
+frame = bytes([0, 0, 0, 0, 0, 0x0b]) + bytes([0, 0, 0, 0, 0, 0x0a]) + b"\x08\x00" + header + payload
+assert len(frame) == 60, len(frame)
+print(frame.hex())
+PYTHON
+)
+$ echo "${small}"
+00000000000b00000000000a08004500002e00010000400666ac0a00000a0a0000140000000000000000000000000000000000000000000000000000
+$ printf 'frame bytes: %s\n' "$(( ${#small} / 2 ))"
+frame bytes: 60
 $ sudo ovs-ofctl -O OpenFlow15 packet-out br-reg "in_port=1 packet=${small} actions=resubmit(,0)"
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x22040101, duration=1.011s, table=0, n_packets=1, n_bytes=60, idle_age=0, priority=100,ip,in_port=1 actions=check_pkt_larger(200)->NXM_NX_REG0[0],resubmit(,1)
- cookie=0x22040102, duration=1.011s, table=1, n_packets=1, n_bytes=60, idle_age=0, priority=100,ip,reg0=0x1/0x1 actions=output:3
- cookie=0x22040103, duration=1.011s, table=1, n_packets=1, n_bytes=60, idle_age=0, priority=100,ip,reg0=0/0x1 actions=output:4
- cookie=0x22040104, duration=1.011s, table=1, n_packets=0, n_bytes=0, idle_age=1, priority=0 actions=drop
+ cookie=0x23040101, duration=1.011s, table=0, n_packets=1, n_bytes=60, idle_age=0, priority=100,ip,in_port=1 actions=check_pkt_larger(200)->NXM_NX_REG0[0],resubmit(,1)
+ cookie=0x23040102, duration=1.011s, table=1, n_packets=1, n_bytes=60, idle_age=0, priority=100,ip,reg0=0x1/0x1 actions=output:3
+ cookie=0x23040103, duration=1.011s, table=1, n_packets=1, n_bytes=60, idle_age=0, priority=100,ip,reg0=0/0x1 actions=output:4
+ cookie=0x23040104, duration=1.011s, table=1, n_packets=0, n_bytes=0, idle_age=1, priority=0 actions=drop
 ```
 
 One packet, and both mutually exclusive rules report `n_packets=1`. The two rules cannot both have forwarded the same 60-byte frame, and the counters are not corrupt. Two separate things are happening.

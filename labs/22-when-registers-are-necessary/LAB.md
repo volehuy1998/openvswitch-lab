@@ -1103,42 +1103,124 @@ Prediction: several will. A numbered register other than `reg0` will, because th
 
 State walk: everything except the carrier is held constant. The 64-bit metadata context stays pinned, `check_pkt_larger(200)` stays the producer, `ct(table=10,zone=2210)` stays the recirculation, and the two downstream branches stay mutually exclusive. Two datagrams, 10 bytes and 400 bytes, leave one bound socket so they share every field of the five tuple. Success is one packet on each branch.
 
+Each substitution installs the same four rules, with only the carrier expression changed. This is the template, shown once with `reg0[0]` in place. Before each run the OpenFlow table, the datapath cache, and the reserved conntrack zone are all cleared, because a surviving cached flow or a surviving conntrack entry would let one carrier's result leak into the next carrier's counters:
+
 ```bash
-$ for carrier in "reg0[0]" "reg5[0]" "tun_dst[0]" "tun_src[0]" "tun_id[0]" "pkt_mark[0]"; do echo "testing ${carrier}"; done
-testing reg0[0]
-testing reg5[0]
-testing tun_dst[0]
-testing tun_src[0]
-testing tun_id[0]
-testing pkt_mark[0]
+$ sudo ovs-ofctl -O OpenFlow15 del-flows br-need
+$ sudo ovs-appctl dpctl/del-flows
+$ sudo ovs-appctl dpctl/flush-conntrack zone=2210
+$ sudo ovs-appctl revalidator/wait
+$ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=0,priority=200,in_port=1,udp,ct_state=-trk,actions=set_field:0x11223344aabbccdd->metadata,check_pkt_larger(200)->reg0[0],ct(table=10,zone=2210)'
+$ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=200,udp,ct_state=+trk,metadata=0x11223344aabbccdd,reg0=0x0/0x1,actions=ct(commit,zone=2210),output:2'
+$ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=200,udp,ct_state=+trk,metadata=0x11223344aabbccdd,reg0=0x1/0x1,actions=ct(commit,zone=2210),output:3'
+$ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=0,actions=drop'
+$ sudo ip netns exec ns22-src python3 - <<'PYTHON'
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("10.22.0.10", 34567))
+s.sendto(b"s" * 10, ("10.22.0.30", 9999))
+s.sendto(b"l" * 400, ("10.22.0.30", 9999))
+s.close()
+PYTHON
+$ sudo ovs-appctl revalidator/wait
+$ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=10
+OFPST_FLOW reply (OF1.5) (xid=0x6):
+ cookie=0x0, duration=0.545s, table=10, n_packets=1, n_bytes=52, idle_age=0, priority=200,ct_state=+trk,udp,reg0=0/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
+ cookie=0x0, duration=0.531s, table=10, n_packets=1, n_bytes=442, idle_age=0, priority=200,ct_state=+trk,udp,reg0=0x1/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
+ cookie=0x0, duration=0.517s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
 ```
 
-Running each substitution in turn and reading the two branch counters gives this matrix:
-
-| Carrier | Small branch | Large branch | Result |
-|---|---|---|---|
-| `reg0[0]`, the lab's own carrier | 1 | 1 | works, control |
-| `reg5[0]` | 1 | 1 | works |
-| `tun_dst[0]` | 1 | 1 | works |
-| `tun_src[0]` | 1 | 1 | works |
-| `tun_id[0]` | 1 | 1 | works, but clause 3 reserves the VNI |
-| `pkt_mark[0]` | 0 | 2 | fails |
-
-Read the second row before any of the others, because it is the one that decides how Experiment 8's conclusion must be worded. `reg5[0]` satisfies every clause of the pinned contract. Clause 3 reserves `pkt_mark`, ingress identity, the VNI, and mapped tunnel TLVs, and says nothing whatever about registers 1 through 15. So a claim that `reg0[0]` is the only legal destination is false on the contract's own terms, before any tunnel field is considered. What the contract actually establishes is that the register bank is the only unowned space, and any bit of it will do.
-
-The tunnel rows matter for a different reason. They work because a conntrack continuation freezes and restores the entire tunnel structure, so a value parked in a tunnel field is still there when the packet resumes in table 10. They are excluded by contract rather than by capability, which is why clause 3 now reserves the outer endpoint addresses explicitly instead of leaving them unmentioned.
-
-Now the failure, which teaches more than the successes. `pkt_mark[0]` sent both datagrams to the large branch:
+One packet on each branch. That is the result every other carrier is measured against. Now the same template with `reg5[0]`, substituted into all three rules:
 
 ```bash
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=10
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=0.596s, table=10, n_packets=2, n_bytes=494, idle_age=0, priority=200,pkt_mark=0x1/0x1,udp actions=output:3
- cookie=0x0, duration=0.580s, table=10, n_packets=2, n_bytes=494, idle_age=0, priority=190,pkt_mark=0/0x1,udp actions=output:2
- cookie=0x0, duration=0.565s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+ cookie=0x0, duration=0.547s, table=10, n_packets=1, n_bytes=52, idle_age=0, priority=200,ct_state=+trk,udp,reg5=0/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
+ cookie=0x0, duration=0.532s, table=10, n_packets=1, n_bytes=442, idle_age=0, priority=200,ct_state=+trk,udp,reg5=0x1/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
+ cookie=0x0, duration=0.517s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
 ```
 
-That capture is from the same pipeline with `ct(table=10,zone=2210)` replaced by a plain `resubmit(,10)`, and it shows `pkt_mark` working perfectly well: both rules are visited during translation, which is the double-credit behaviour Lab 23 Experiment 4 explains. Put the recirculation back and the branch counters become 0 and 2. So `pkt_mark` carries a value correctly inside one translation and loses it across a recirculation.
+The three tunnel fields next. A tunnel address is an IPv4 field, so its single-bit match is written in dotted-quad form, `tun_dst=0.0.0.1/0.0.0.1`, which selects bit 0 exactly as `reg0=0x1/0x1` does:
+
+```bash
+$ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=10
+OFPST_FLOW reply (OF1.5) (xid=0x6):
+ cookie=0x0, duration=0.546s, table=10, n_packets=1, n_bytes=52, idle_age=0, priority=200,ct_state=+trk,udp,tun_dst=0.0.0.0/0.0.0.1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
+ cookie=0x0, duration=0.532s, table=10, n_packets=1, n_bytes=442, idle_age=0, priority=200,ct_state=+trk,udp,tun_dst=0.0.0.1/0.0.0.1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
+ cookie=0x0, duration=0.518s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+```
+
+```bash
+$ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=10
+OFPST_FLOW reply (OF1.5) (xid=0x6):
+ cookie=0x0, duration=0.544s, table=10, n_packets=1, n_bytes=52, idle_age=0, priority=200,ct_state=+trk,udp,tun_src=0.0.0.0/0.0.0.1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
+ cookie=0x0, duration=0.529s, table=10, n_packets=1, n_bytes=442, idle_age=0, priority=200,ct_state=+trk,udp,tun_src=0.0.0.1/0.0.0.1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
+ cookie=0x0, duration=0.515s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+```
+
+```bash
+$ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=10
+OFPST_FLOW reply (OF1.5) (xid=0x6):
+ cookie=0x0, duration=0.548s, table=10, n_packets=1, n_bytes=52, idle_age=0, priority=200,ct_state=+trk,udp,tun_id=0/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
+ cookie=0x0, duration=0.533s, table=10, n_packets=1, n_bytes=442, idle_age=0, priority=200,ct_state=+trk,udp,tun_id=0x1/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
+ cookie=0x0, duration=0.518s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+```
+
+Finally `pkt_mark[0]`, which behaves differently from all five above:
+
+```bash
+$ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=10
+OFPST_FLOW reply (OF1.5) (xid=0x6):
+ cookie=0x0, duration=0.549s, table=10, n_packets=2, n_bytes=494, idle_age=0, priority=200,pkt_mark=0/0x1,ct_state=+trk,udp,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
+ cookie=0x0, duration=0.533s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=200,pkt_mark=0x1/0x1,ct_state=+trk,udp,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
+ cookie=0x0, duration=0.518s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+```
+
+Collecting the six runs into one matrix:
+
+| Carrier | Small branch | Large branch | Result |
+|---|---:|---:|---|
+| `reg0[0]`, the lab's own carrier | 1 | 1 | works, control |
+| `reg5[0]` | 1 | 1 | works |
+| `tun_dst[0]` | 1 | 1 | works |
+| `tun_src[0]` | 1 | 1 | works |
+| `tun_id[0]` | 1 | 1 | works, but clause 4 reserves the VNI |
+| `pkt_mark[0]` | 2 | 0 | fails |
+
+Read the second row before any of the others, because it is the one that decides how Experiment 8's conclusion must be worded. `reg5[0]` satisfies every clause of the pinned contract. Clause 4 reserves the tunnel fields and clause 5 reserves `pkt_mark` and ingress identity, and neither clause, nor any other, says anything whatever about registers 1 through 15. So a claim that `reg0[0]` is the only legal destination is false on the contract's own terms, before any tunnel field is considered. What the contract actually establishes is that the register bank is the only unowned space, and any bit of it will do.
+
+The tunnel rows matter for a different reason. They work because a conntrack continuation freezes and restores the entire tunnel structure, so a value parked in a tunnel field is still there when the packet resumes in table 10. They are excluded by contract rather than by capability, which is why clause 4 reserves the outer endpoint addresses explicitly instead of leaving them unmentioned. Experiment 7's `tun_erspan_dir` countercontrol is the same lesson arriving from the other direction: a contract that lists only the tunnel fields you happen to remember is not a contract.
+
+Now the failure, which teaches more than the successes. `pkt_mark[0]` sent both datagrams to the small branch. Read that carefully, because the direction of the failure is the evidence. Both packets took the branch that matches `pkt_mark=0/0x1`, which is the branch for a bit that was never set, and the 400-byte datagram is unambiguously larger than 200 bytes. So it is not that the producer failed to run. It is that whatever the producer wrote was gone by the time table 10 looked.
+
+Confirm that by removing the one thing that stands between the write and the read. Same carrier, same producer, same two branches, but the recirculation is replaced by a plain `resubmit(,10)` and the conntrack matches drop out with it:
+
+```bash
+$ sudo ovs-ofctl -O OpenFlow15 del-flows br-need
+$ sudo ovs-appctl dpctl/del-flows
+$ sudo ovs-appctl dpctl/flush-conntrack zone=2210
+$ sudo ovs-appctl revalidator/wait
+$ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=0,priority=200,in_port=1,udp,actions=set_field:0x11223344aabbccdd->metadata,check_pkt_larger(200)->pkt_mark[0],resubmit(,10)'
+$ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=200,udp,metadata=0x11223344aabbccdd,pkt_mark=0x0/0x1,actions=output:2'
+$ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=200,udp,metadata=0x11223344aabbccdd,pkt_mark=0x1/0x1,actions=output:3'
+$ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=0,actions=drop'
+$ sudo ip netns exec ns22-src python3 - <<'PYTHON'
+import socket
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("10.22.0.10", 34567))
+s.sendto(b"s" * 10, ("10.22.0.30", 9999))
+s.sendto(b"l" * 400, ("10.22.0.30", 9999))
+s.close()
+PYTHON
+$ sudo ovs-appctl revalidator/wait
+$ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=10
+OFPST_FLOW reply (OF1.5) (xid=0x6):
+ cookie=0x0, duration=0.560s, table=10, n_packets=2, n_bytes=494, idle_age=0, priority=200,pkt_mark=0/0x1,udp,metadata=0x11223344aabbccdd actions=output:2
+ cookie=0x0, duration=0.544s, table=10, n_packets=2, n_bytes=494, idle_age=0, priority=200,pkt_mark=0x1/0x1,udp,metadata=0x11223344aabbccdd actions=output:3
+ cookie=0x0, duration=0.529s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+```
+
+Without the recirculation both rules show `n_packets=2`, which is the double-credit behaviour Lab 23 Experiment 4 explains: `check_pkt_larger` translates the larger-than branch and the not-larger-than branch in the same pass, so both downstream rules are visited during translation and both take credit. That is not a claim that both branches forwarded both packets, and it is not the point here. The point is that with no recirculation in the pipeline the `pkt_mark=0x1/0x1` rule is reachable at all, and with a recirculation in the pipeline it is never reached even once. So `pkt_mark` carries a value correctly inside one translation and loses it across a recirculation.
 
 The reason is a struct. `struct frozen_metadata` at `ofproto/ofproto-dpif-rid.h:105-111` is the complete list of what a recirculation carries forward:
 
@@ -2421,11 +2503,13 @@ Question: what do the register, conjunction, and literal designs do with an inpu
 
 Prediction: they diverge. The register design forwards it and the other two drop it, because of how the naive register design encodes its classes.
 
-State walk: one packet with a source address and a destination port that appear in no rule of any design. Each design is installed in turn and the packet is traced through it. A design that classifies nothing about this packet should reject it.
+State walk: one packet whose source address and destination port appear in no rule of any design. The source is `198.51.100.254` and the port is 65534, the same two unconfigured values Experiment 13's oracle uses for its negative cases, so this experiment and that oracle are asking about the same inputs. Each design is installed in turn, the OpenFlow table and the datapath cache are cleared between designs, and the packet is traced through each. A design that classifies nothing about this packet should reject it.
 
-Start with the naive register design, which keeps Phase B's structure but numbers its classes from zero, so that security class 0 and service class 0 are both the literal value zero:
+Start with the naive register design. It keeps Phase B's structure, one table per dimension and a consumer that reads both, but numbers its classes from zero, so that security class 0 and service class 0 are both the literal value zero:
 
 ```bash
+$ sudo ovs-ofctl -O OpenFlow15 del-flows br-need
+$ sudo ovs-appctl dpctl/del-flows
 $ sudo ovs-ofctl -O OpenFlow15 add-flows br-need - <<'EOF'
 table=0,priority=100,in_port=1,udp actions=resubmit(,10)
 table=10,priority=100,udp,nw_src=10.22.1.1 actions=load:0->NXM_NX_REG1[0..2],resubmit(,11)
@@ -2435,40 +2519,116 @@ table=11,priority=90,udp actions=resubmit(,30)
 table=30,priority=200,udp,reg1=0x0/0x1f actions=output:2
 table=30,priority=0 actions=drop
 EOF
-$ sudo ovs-appctl ofproto/trace br-need 'in_port=1,udp,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=10.9.9.9,nw_dst=10.8.8.8,udp_src=12345,udp_dst=9999'
+$ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need
+OFPST_FLOW reply (OF1.5) (xid=0x2):
+ cookie=0x0, duration=0.008s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=100,udp,in_port=1 actions=resubmit(,10)
+ cookie=0x0, duration=0.008s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=100,udp,nw_src=10.22.1.1 actions=set_field:0/0x7->reg1,resubmit(,11)
+ cookie=0x0, duration=0.008s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=90,udp actions=resubmit(,11)
+ cookie=0x0, duration=0.008s, table=11, n_packets=0, n_bytes=0, idle_age=0, priority=100,udp,tp_dst=9000 actions=set_field:0/0x18->reg1,resubmit(,30)
+ cookie=0x0, duration=0.008s, table=11, n_packets=0, n_bytes=0, idle_age=0, priority=90,udp actions=resubmit(,30)
+ cookie=0x0, duration=0.008s, table=30, n_packets=0, n_bytes=0, idle_age=0, priority=200,udp,reg1=0/0x1f actions=output:2
+ cookie=0x0, duration=0.007s, table=30, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+```
+
+Note what the dump did to the actions you typed. `load:0->NXM_NX_REG1[0..2]` came back as `set_field:0/0x7->reg1`, and `load:0->NXM_NX_REG1[3..4]` as `set_field:0/0x18->reg1`. Those are the same instruction printed in the modern spelling, with the subfield expressed as a mask: `0x7` is bits 0 through 2, `0x18` is bits 3 and 4. Reading the mask is how you confirm the rule writes the field you meant.
+
+Now the unconfigured packet:
+
+```bash
+$ sudo ovs-appctl ofproto/trace br-need 'in_port=1,udp,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=198.51.100.254,nw_dst=10.22.0.30,udp_src=34567,udp_dst=65534'
+Flow: udp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=198.51.100.254,nw_dst=10.22.0.30,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,tp_src=34567,tp_dst=65534
+
+bridge("br-need")
+-----------------
+ 0. udp,in_port=1, priority 100
+    resubmit(,10)
+10. udp, priority 90
+    resubmit(,11)
+11. udp, priority 90
+    resubmit(,30)
 30. udp,reg1=0/0x1f, priority 200
     output:2
 
 Final flow: unchanged
-Megaflow: recirc_id=0,eth,udp,in_port=1,nw_src=10.0.0.0/12,nw_frag=no,tp_dst=0x2400/0xfc00
+Megaflow: recirc_id=0,eth,udp,in_port=1,nw_src=128.0.0.0/1,nw_frag=no,tp_dst=0x8000/0x8000
 Datapath actions: 3
 ```
 
-The packet is forwarded. Neither classification rule matched it, so neither wrote anything, and `reg1` still held its initial value of zero. The consumer rule matches `reg1=0x0/0x1f`, which is precisely the encoding of security class 0 combined with service class 0. An unclassified packet and a legitimately class-zero packet are the same bit pattern, and no rule can tell them apart.
+The packet is forwarded. Read the trace line by line, because it shows exactly how. In table 10 the packet took the `priority 90` catch-all, not the source rule, so no security class was written. In table 11 it took the `priority 90` catch-all as well, so no service class was written. `reg1` therefore still held its initial value of zero when it reached table 30, and the consumer rule matching `reg1=0/0x1f` is precisely the encoding of security class 0 combined with service class 0. An unclassified packet and a legitimately class-zero packet are the same thirty-two bits, and no rule can tell them apart.
 
-Now the same packet through the other two designs:
+Now the same packet through the conjunction design:
 
 ```bash
-$ sudo ovs-appctl ofproto/trace br-need 'in_port=1,udp,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=10.9.9.9,nw_dst=10.8.8.8,udp_src=12345,udp_dst=9999'
+$ sudo ovs-ofctl -O OpenFlow15 del-flows br-need
+$ sudo ovs-appctl dpctl/del-flows
+$ sudo ovs-ofctl -O OpenFlow15 add-flows br-need - <<'EOF'
+table=0,priority=100,in_port=1,udp actions=resubmit(,10)
+table=10,priority=100,udp,nw_src=10.22.1.1 actions=conjunction(1,1/2)
+table=10,priority=100,udp,tp_dst=9000 actions=conjunction(1,2/2)
+table=10,priority=200,conj_id=1,udp actions=output:2
+table=10,priority=0 actions=drop
+EOF
+$ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need
+OFPST_FLOW reply (OF1.5) (xid=0x2):
+ cookie=0x0, duration=0.007s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=100,udp,in_port=1 actions=resubmit(,10)
+ cookie=0x0, duration=0.007s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=200,conj_id=1,udp actions=output:2
+ cookie=0x0, duration=0.007s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=100,udp,nw_src=10.22.1.1 actions=conjunction(1,1/2)
+ cookie=0x0, duration=0.007s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=100,udp,tp_dst=9000 actions=conjunction(1,2/2)
+ cookie=0x0, duration=0.007s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+$ sudo ovs-appctl ofproto/trace br-need 'in_port=1,udp,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=198.51.100.254,nw_dst=10.22.0.30,udp_src=34567,udp_dst=65534'
+Flow: udp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=198.51.100.254,nw_dst=10.22.0.30,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,tp_src=34567,tp_dst=65534
+
+bridge("br-need")
+-----------------
+ 0. udp,in_port=1, priority 100
+    resubmit(,10)
+10. priority 0
+    drop
+
 Final flow: unchanged
-Megaflow: recirc_id=0,eth,udp,in_port=1,nw_src=10.0.0.0/12,nw_frag=no,tp_dst=0x2400/0xfc00
+Megaflow: recirc_id=0,eth,udp,in_port=1,nw_src=128.0.0.0/1,nw_frag=no,tp_dst=0x8000/0x8000
 Datapath actions: drop
 ```
 
-That is the conjunction design. `conj_id` is only set when every clause matches, and the conjunction identifiers are deliberately numbered from 1, so an unmatched packet has no `conj_id` and falls to the miss rule. The literal design drops it too, for the simpler reason that its rules enumerate the pairs it accepts and this pair is not among them:
+Dropped, and the trace says why in one line: table 10 fell straight to `priority 0`. `conj_id` is only set when every clause of a conjunction matches, and conjunction identifiers are numbered from 1, so an unmatched packet has no `conj_id` at all and the `conj_id=1` rule is unreachable for it. The literal design drops it too, for the simpler reason that its rules enumerate the pairs it accepts and this pair is not among them:
 
 ```bash
-$ sudo ovs-appctl ofproto/trace br-need 'in_port=1,udp,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=10.9.9.9,nw_dst=10.8.8.8,udp_src=12345,udp_dst=9999'
+$ sudo ovs-ofctl -O OpenFlow15 del-flows br-need
+$ sudo ovs-appctl dpctl/del-flows
+$ sudo ovs-ofctl -O OpenFlow15 add-flows br-need - <<'EOF'
+table=0,priority=100,in_port=1,udp actions=resubmit(,10)
+table=10,priority=100,udp,nw_src=10.22.1.1,tp_dst=9000 actions=output:2
+table=10,priority=0 actions=drop
+EOF
+$ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need
+OFPST_FLOW reply (OF1.5) (xid=0x2):
+ cookie=0x0, duration=0.009s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=100,udp,in_port=1 actions=resubmit(,10)
+ cookie=0x0, duration=0.009s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=100,udp,nw_src=10.22.1.1,tp_dst=9000 actions=output:2
+ cookie=0x0, duration=0.009s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+$ sudo ovs-appctl ofproto/trace br-need 'in_port=1,udp,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=198.51.100.254,nw_dst=10.22.0.30,udp_src=34567,udp_dst=65534'
+Flow: udp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=198.51.100.254,nw_dst=10.22.0.30,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,tp_src=34567,tp_dst=65534
+
+bridge("br-need")
+-----------------
+ 0. udp,in_port=1, priority 100
+    resubmit(,10)
+10. priority 0
+    drop
+
 Final flow: unchanged
-Megaflow: recirc_id=0,eth,udp,in_port=1,nw_src=10.0.0.0/12,nw_frag=no
+Megaflow: recirc_id=0,eth,udp,in_port=1,nw_src=128.0.0.0/1,nw_frag=no
 Datapath actions: drop
 ```
 
 Three designs, two behaviours, on exactly the class of input Experiment 13's oracle reported as clean. There is no contradiction between the two results: the oracle measured the Phase B designs, which number from 1, and this experiment measures a register design that numbers from zero. The oracle's `unexpected_accepts=0` is a property of that encoding choice, not a property of registers.
 
+One detail in the megaflow lines is worth noticing while you are here. The two dropping designs produce different megaflows: the literal design's is `nw_src=128.0.0.0/1,nw_frag=no`, while the conjunction design's also carries `tp_dst=0x8000/0x8000`. The literal design reached its decision without ever needing to look at the port, because the source alone already failed. Equivalent policy, different fields examined, therefore different cache granularity. Designs that agree on every verdict can still disagree on how many datapath entries they generate.
+
 The defect is not the register. It is the encoding, and it is the same mistake as reading an uninitialized variable. A register begins at zero, so zero cannot also mean a valid class without losing the ability to distinguish "class zero" from "nothing happened". The conjunction design avoids it because `conj_id` numbering starts at 1, and Phase B avoids it deliberately by reserving zero. There is a second repair worth knowing, because it is the one to reach for when you cannot afford to give up the zero value: spend one bit per dimension on validity instead:
 
 ```bash
+$ sudo ovs-ofctl -O OpenFlow15 del-flows br-need
+$ sudo ovs-appctl dpctl/del-flows
 $ sudo ovs-ofctl -O OpenFlow15 add-flows br-need - <<'EOF'
 table=0,priority=100,in_port=1,udp actions=resubmit(,10)
 table=10,priority=100,udp,nw_src=10.22.1.1 actions=load:0->NXM_NX_REG1[0..2],load:1->NXM_NX_REG1[5],resubmit(,11)
@@ -2478,26 +2638,65 @@ table=11,priority=90,udp actions=resubmit(,30)
 table=30,priority=200,udp,reg1=0x60/0x7f actions=output:2
 table=30,priority=0 actions=drop
 EOF
-$ sudo ovs-appctl ofproto/trace br-need 'in_port=1,udp,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=10.9.9.9,nw_dst=10.8.8.8,udp_src=12345,udp_dst=9999'
+$ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need
+OFPST_FLOW reply (OF1.5) (xid=0x2):
+ cookie=0x0, duration=0.008s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=100,udp,in_port=1 actions=resubmit(,10)
+ cookie=0x0, duration=0.008s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=100,udp,nw_src=10.22.1.1 actions=set_field:0/0x7->reg1,set_field:0x20/0x20->reg1,resubmit(,11)
+ cookie=0x0, duration=0.008s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=90,udp actions=resubmit(,11)
+ cookie=0x0, duration=0.007s, table=11, n_packets=0, n_bytes=0, idle_age=0, priority=100,udp,tp_dst=9000 actions=set_field:0/0x18->reg1,set_field:0x40/0x40->reg1,resubmit(,30)
+ cookie=0x0, duration=0.007s, table=11, n_packets=0, n_bytes=0, idle_age=0, priority=90,udp actions=resubmit(,30)
+ cookie=0x0, duration=0.007s, table=30, n_packets=0, n_bytes=0, idle_age=0, priority=200,udp,reg1=0x60/0x7f actions=output:2
+ cookie=0x0, duration=0.007s, table=30, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+$ sudo ovs-appctl ofproto/trace br-need 'in_port=1,udp,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=198.51.100.254,nw_dst=10.22.0.30,udp_src=34567,udp_dst=65534'
+Flow: udp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=198.51.100.254,nw_dst=10.22.0.30,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,tp_src=34567,tp_dst=65534
+
+bridge("br-need")
+-----------------
+ 0. udp,in_port=1, priority 100
+    resubmit(,10)
+10. udp, priority 90
+    resubmit(,11)
+11. udp, priority 90
+    resubmit(,30)
+30. priority 0
+    drop
+
 Final flow: unchanged
-Megaflow: recirc_id=0,eth,udp,in_port=1,nw_src=10.0.0.0/12,nw_frag=no,tp_dst=0x2400/0xfc00
+Megaflow: recirc_id=0,eth,udp,in_port=1,nw_src=128.0.0.0/1,nw_frag=no,tp_dst=0x8000/0x8000
 Datapath actions: drop
 ```
 
-`reg1[5]` is set only by a rule that actually classified the source, and `reg1[6]` only by one that classified the port. The consumer now requires `reg1=0x60/0x7f`, meaning both validity bits set, and the unclassified packet drops like the other two designs. Confirm the repair did not break the case it is supposed to accept:
+`reg1[5]` is set only by a rule that actually classified the source, and `reg1[6]` only by one that classified the port. The consumer now requires `reg1=0x60/0x7f`, meaning both validity bits set, and the trace shows the packet walking the same two catch-all rules as before and then falling to `priority 0` in table 30 instead of being forwarded. Confirm the repair did not break the case it is supposed to accept:
 
 ```bash
-$ sudo ovs-appctl ofproto/trace br-need 'in_port=1,udp,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=10.22.1.1,nw_dst=10.8.8.8,udp_src=12345,udp_dst=9000'
-Final flow: udp,reg1=0x60,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=10.22.1.1,nw_dst=10.8.8.8,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,tp_src=12345,tp_dst=9000
+$ sudo ovs-appctl ofproto/trace br-need 'in_port=1,udp,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=10.22.1.1,nw_dst=10.22.0.30,udp_src=34567,udp_dst=9000'
+Flow: udp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=10.22.1.1,nw_dst=10.22.0.30,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,tp_src=34567,tp_dst=9000
+
+bridge("br-need")
+-----------------
+ 0. udp,in_port=1, priority 100
+    resubmit(,10)
+10. udp,nw_src=10.22.1.1, priority 100
+    set_field:0/0x7->reg1
+    set_field:0x20/0x20->reg1
+    resubmit(,11)
+11. udp,tp_dst=9000, priority 100
+    set_field:0/0x18->reg1
+    set_field:0x40/0x40->reg1
+    resubmit(,30)
+30. udp,reg1=0x60/0x7f, priority 200
+    output:2
+
+Final flow: udp,reg1=0x60,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=10.22.1.1,nw_dst=10.22.0.30,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,tp_src=34567,tp_dst=9000
 Megaflow: recirc_id=0,eth,udp,in_port=1,nw_src=10.22.1.1,nw_frag=no,tp_dst=9000
 Datapath actions: 3
 ```
 
-A configured packet reaches `reg1=0x60`, both validity bits set with both class values zero, and is forwarded. The design now distinguishes "class zero" from "unclassified" at a cost of two bits out of thirty-two.
+A configured packet reaches `reg1=0x60` in the final flow, both validity bits set with both class values zero, and is forwarded. The design now distinguishes "class zero" from "unclassified" at a cost of two bits out of thirty-two. Notice also that the megaflow narrowed to the exact `nw_src=10.22.1.1` and `tp_dst=9000` here, because this packet actually exercised both classification rules, whereas every unconfigured trace above wildcarded the source down to `128.0.0.0/1`.
 
-Two lessons, and the second is the general one. Reserve zero, or spend a bit proving a value was written, whenever a register carries a value that a consumer will act on; the alternative is a policy that fails open on exactly the traffic it has never seen. And when you compare designs for equivalence, define the input domain before you write the oracle. Experiment 13's oracle is built the right way round: 1,000 configured pairs establish that the designs agree where they are supposed to, and 71 partial and fully unknown cases establish that they all refuse what they were never taught. Drop those 71 cases and every design above still scores perfectly, including the one this experiment just showed forwarding an unclassified packet. An oracle that only sends valid inputs measures agreement on the easy half of the problem and reports a perfect score while the designs disagree completely on the half that matters.
+Two lessons, and the second is the general one. Reserve zero, or spend a bit proving a value was written, whenever a register carries a value that a consumer will act on; the alternative is a policy that fails open on exactly the traffic it has never seen. And when you compare designs for equivalence, define the input domain before you write the oracle. Experiment 13's oracle is built the right way round: 1,000 configured pairs establish that the designs agree where they are supposed to, and 71 partial and fully unknown cases establish that they all refuse what they were never taught. Drop those 71 cases and every design above still scores perfectly, including the naive one this experiment just showed forwarding an unclassified packet. An oracle that only sends valid inputs measures agreement on the easy half of the problem and reports a perfect score while the designs disagree completely on the half that matters.
 
-Evidence type: four `ofproto/trace` simulations, one unconfigured input through each of the three designs and one through the repaired register design, plus a positive control confirming the repair still accepts configured traffic. The register design dropping the unconfigured packet before repair, either control forwarding it, or the repaired design rejecting the configured packet, would falsify this.
+Evidence type: five `ofproto/trace` simulations against installed rules, one unconfigured input through each of the three designs and through the repaired register design, plus a configured-input positive control confirming the repair still accepts the traffic it should. The naive register design dropping the unconfigured packet, either of the two controls forwarding it, or the repaired design rejecting the configured packet, would falsify this.
 
 ## Experiment 15: partial failure, atomicity, and reconciliation
 
