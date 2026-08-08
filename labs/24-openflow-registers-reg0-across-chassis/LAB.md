@@ -121,6 +121,8 @@ Decimal `key=42` in the port configuration and hexadecimal `tun_id=0x2a` in ever
 
 `gnv0` is an OVSDB Interface row and OpenFlow port 10. In the system datapath, received Geneve packets on this host arrive on the shared Linux datapath device `genev_sys_6081`. These are related but not identical namespaces: one is an OVSDB and OpenFlow identity, the other is a kernel network device shared by every Geneve port on the host.
 
+This lab directory also contains `lab.sh`. That script is an instructor-only setup and teardown helper, and it runs locally on whichever chassis you invoke it from; it is never invoked over SSH against the other chassis. Because every command in this document is typed directly into that chassis's own terminal, as shown throughout, `lab.sh` does not need to be present or copied onto the other chassis at all. Each chassis only ever needs its own local copy, if the instructor chooses to use it for setup, and Chassis A's copy has no bearing on Chassis B's commands or vice versa.
+
 ## Mandatory baseline on both chassis
 
 Chassis B:

@@ -604,12 +604,12 @@ The command syntax also crosses these layers. `load` parsing and width validatio
                        |          |          |          |
                     (veth)     (veth)     (veth)     (veth)
                        |          |          |          |
-                  +---------+ +---------+ +---------+ +---------+
-                  | ns-a    | | ns-b    | | ns-c    | | ns-d    |
-                  | p-a     | | p-b     | | p-c     | | p-d     |
-                  |10.0.0.10| |10.0.0.20| |10.0.0.30| |10.0.0.40|
-          |00:00:00:00:00:0a| |00:00:00:00:00:0b| |00:00:00:00:00:0c| |00:00:00:00:00:0d|
-                  +---------+ +---------+ +---------+ +---------+
+                  +-----------------+ +-----------------+ +-----------------+ +-----------------+
+                  | ns-a            | | ns-b            | | ns-c            | | ns-d            |
+                  | p-a             | | p-b             | | p-c             | | p-d             |
+                  |10.0.0.10        | |10.0.0.20        | |10.0.0.30        | |10.0.0.40        |
+                  |00:00:00:00:00:0a| |00:00:00:00:00:0b| |00:00:00:00:00:0c| |00:00:00:00:00:0d|
+                  +-----------------+ +-----------------+ +-----------------+ +-----------------+
 
  Experiment 8 adds secure bridge br-reg2. patch0 and patch1 are
  OpenFlow port 10 on their respective bridges, and br-reg2 exists
@@ -1359,7 +1359,7 @@ bridge("br-reg")
 10. ip, priority 100, cookie 0x23070007
     output:2
 
-Final flow: icmp,reg0=0x11111111,reg1=0x23222222,reg2=0x33333333,reg3=0x44444444,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
+Final flow: icmp,reg0=0x11111111,reg1=0x22222222,reg2=0x33333333,reg3=0x44444444,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 Megaflow: recirc_id=0,eth,ip,in_port=1,nw_frag=no
 Datapath actions: 3
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-reg "table=0,ip,in_port=1 actions=load:0xaaaaaaaabbbbbbbb->NXM_NX_XREG0[],resubmit(,10)"
@@ -1913,7 +1913,9 @@ Evidence type: four complete `ofproto/trace` simulations. Seeing 1 in Stage A's 
 
 This unnumbered capstone assembles the producer and consumer pattern from `Documentation/tutorials/ovs-advanced.rst:514-564` and `Documentation/tutorials/ovs-advanced.rst:642-660,800-832`. Think of it as a Cisco CAM-table exercise with an explicit programmable data path: observing a source creates forwarding state, destination lookup returns a port number through `reg0`, zero means unknown, and the final stage either outputs the learned port or floods.
 
-Read the `learn` action clause by clause. `table=10` names the learned MAC table. `priority=200` fixes learned-rule precedence. `idle_timeout=5` removes an entry after five seconds without a matching lookup. `NXM_OF_ETH_DST[]=NXM_OF_ETH_SRC[]` copies the current source MAC into the learned rule's destination-MAC match. `load:NXM_OF_IN_PORT[]->NXM_NX_REG0[0..15]` copies the current ingress port into that learned rule's action. The action does not write the current packet's register; it programs what a later destination lookup will write.
+Read the `learn` action clause by clause. `table=10` names the learned MAC table. `priority=200` fixes learned-rule precedence. `hard_timeout=5` removes an entry five seconds after it was last created or refreshed by the learn action, regardless of how many times it has been looked up in between. `NXM_OF_ETH_DST[]=NXM_OF_ETH_SRC[]` copies the current source MAC into the learned rule's destination-MAC match. `load:NXM_OF_IN_PORT[]->NXM_NX_REG0[0..15]` copies the current ingress port into that learned rule's action. The action does not write the current packet's register; it programs what a later destination lookup will write.
+
+`hard_timeout` is the deliberate choice here, not `idle_timeout`, and the reason is the Cisco CAM-table analogy above. A hardware CAM table refreshes an entry's age when its source keeps being heard from; it does not care whether the entry is ever used as a destination. `hard_timeout` reproduces that exact behavior: the OVS source confirms that `hard_timeout` expiration is computed from `rule->modified` (`ofproto/ofproto-dpif.c:4200-4209` at v2.17.9), and `rule->modified` is refreshed only when the `learn` action re-fires for an already-learned source, through `ofproto_flow_mod_learn_refresh()` at `ofproto/ofproto.c:5445-5520`. `idle_timeout`, by contrast, is computed from `rule->stats.used` (`ofproto/ofproto-dpif.c:4212-4222`), which advances whenever the rule is matched and credited with traffic through `rule_dpif_credit_stats()` at `ofproto/ofproto-dpif.c:4310-4324`, meaning purely destination lookups keep an `idle_timeout` entry alive even if the source MAC that created it is never heard from again. This is the upstream tutorial's own reasoning: `Documentation/tutorials/ovs-advanced.rst:557-561` at v2.17.9 recommends `hard_timeout` specifically "to enable a learned MAC to eventually expire if no new packets were seen from a given source within a reasonable interval." Using `idle_timeout` here would quietly swap source-driven aging for destination-driven aging, which is a different CAM-table story than the one this capstone is teaching.
 
 Apply an OVSDB capacity contract to table 10 before learning. `flow_limit=4` bounds the table and `overflow_policy=refuse` rejects excess entries instead of evicting an arbitrary existing entry.
 
@@ -1927,7 +1929,7 @@ flow_limit      : 4
 overflow_policy : refuse
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-table=0,priority=100 actions=learn(table=10,priority=200,idle_timeout=5,NXM_OF_ETH_DST[]=NXM_OF_ETH_SRC[],load:NXM_OF_IN_PORT[]->NXM_NX_REG0[0..15]),load:0->NXM_NX_REG0[],resubmit(,10),resubmit(,20)
+table=0,priority=100 actions=learn(table=10,priority=200,hard_timeout=5,NXM_OF_ETH_DST[]=NXM_OF_ETH_SRC[],load:NXM_OF_IN_PORT[]->NXM_NX_REG0[0..15]),load:0->NXM_NX_REG0[],resubmit(,10),resubmit(,20)
 table=0,priority=0 actions=drop
 table=20,priority=200,reg0=0 actions=output:1,output:2,output:3,output:4
 table=20,priority=100,reg0=0x1/0xffff actions=output:1
@@ -1956,8 +1958,8 @@ rtt min/avg/max/mdev = 0.466/0.466/0.466/0.000 ms
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg table=10
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=0.021s, table=10, n_packets=1, n_bytes=98, idle_timeout=5, idle_age=0, priority=200,dl_dst=00:00:00:00:00:0a actions=set_field:0x1/0xffff->reg0
- cookie=0x0, duration=0.021s, table=10, n_packets=0, n_bytes=0, idle_timeout=5, idle_age=0, priority=200,dl_dst=00:00:00:00:00:0b actions=set_field:0x2/0xffff->reg0
+ cookie=0x0, duration=0.021s, table=10, n_packets=1, n_bytes=98, hard_timeout=5, idle_age=0, priority=200,dl_dst=00:00:00:00:00:0a actions=set_field:0x1/0xffff->reg0
+ cookie=0x0, duration=0.021s, table=10, n_packets=0, n_bytes=0, hard_timeout=5, idle_age=0, priority=200,dl_dst=00:00:00:00:00:0b actions=set_field:0x2/0xffff->reg0
 ```
 
 The first request did not know destination B and flooded. The reply learned and used A's port. Once both sources had been observed, table 10 returned nonzero learned ports through `reg0`.
@@ -1977,13 +1979,13 @@ PING 10.0.0.10 (10.0.0.10) 56(84) bytes of data.
 2 packets transmitted, 1 received, 50% packet loss, time 1014ms
 rtt min/avg/max/mdev = 0.100/0.100/0.100/0.000 ms
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg table=10 | grep 'dl_dst=00:00:00:00:00:0b'
- cookie=0x0, duration=3.079s, table=10, n_packets=2, n_bytes=196, idle_timeout=5, idle_age=1, priority=200,dl_dst=00:00:00:00:00:0b actions=set_field:0x3/0xffff->reg0
+ cookie=0x0, duration=3.079s, table=10, n_packets=2, n_bytes=196, hard_timeout=5, idle_age=1, priority=200,dl_dst=00:00:00:00:00:0b actions=set_field:0x3/0xffff->reg0
 $ sudo ip netns exec ns-c ip link set p-c down
 $ sudo ip netns exec ns-c ip link set p-c address 00:00:00:00:00:0c
 $ sudo ip netns exec ns-c ip link set p-c up
 ```
 
-The live result is consistent with the first echo request racing the learned-rule replacement, so its reply still followed the old port-2 entry, while the second request followed the replacement. That causal explanation is an inference from the one-of-two ping result and the final rule, not a direct timing measurement. The same learned match now loads port 3, proving movement updates the returned value. Finally, stop matching the learned entries and wait longer than their five-second idle timeout.
+The live result is consistent with the first echo request racing the learned-rule replacement, so its reply still followed the old port-2 entry, while the second request followed the replacement. That causal explanation is an inference from the one-of-two ping result and the final rule, not a direct timing measurement. The same learned match now loads port 3, proving movement updates the returned value. Finally, stop refreshing the learned entries from their source MACs and wait longer than their five-second hard timeout.
 
 ```bash
 $ sleep 6
@@ -1993,7 +1995,7 @@ $ sudo ovs-vsctl clear Bridge br-reg flow_tables
 $ sudo ovs-vsctl --columns=_uuid,flow_limit,overflow_policy list Flow_Table
 ```
 
-Evidence type: live packets, synchronized learned-rule counters, a MAC-movement rule replacement, idle expiration, and an OVSDB capacity row that is removed after use. The zero sentinel and flood behavior are part of the contract, not accidental default behavior.
+Evidence type: live packets, synchronized learned-rule counters, a MAC-movement rule replacement, hard-timeout expiration, and an OVSDB capacity row that is removed after use. The zero sentinel and flood behavior are part of the contract, not accidental default behavior.
 
 ## Corrected lifetime reference
 

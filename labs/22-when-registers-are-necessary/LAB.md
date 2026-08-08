@@ -687,14 +687,14 @@ The original source and DSCP are saved on the execution stack. The original dest
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-need
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=0,priority=200,in_port=1,ip,actions=push:NXM_OF_IP_SRC[],push:OXM_OF_IP_DSCP[],move:NXM_OF_IP_DST[]->OXM_OF_METADATA[0..31],set_field:192.0.2.1->ip_src,set_field:192.0.2.2->ip_dst,set_field:0->ip_dscp,resubmit(,10)'
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=0,priority=0,actions=drop'
-$ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=200,ip,metadata=0x0a18001e/0xffffffff,nw_src=192.0.2.1,nw_dst=192.0.2.2,nw_tos=0,actions=resubmit(,20)'
+$ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=200,ip,metadata=0x0a16001e/0xffffffff,nw_src=192.0.2.1,nw_dst=192.0.2.2,nw_tos=0,actions=resubmit(,20)'
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=0,actions=drop'
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=20,priority=200,ip,actions=pop:OXM_OF_IP_DSCP[],pop:NXM_OF_IP_SRC[],move:OXM_OF_METADATA[0..31]->NXM_OF_IP_DST[],output:2'
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need
 OFPST_FLOW reply (OF1.5) (xid=0x2):
  cookie=0x0, duration=0.071s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,in_port=1 actions=push:NXM_OF_IP_SRC[],push:OXM_OF_IP_DSCP[],move:NXM_OF_IP_DST[]->OXM_OF_METADATA[0..31],set_field:192.0.2.1->ip_src,set_field:192.0.2.2->ip_dst,set_field:0->ip_dscp,resubmit(,10)
  cookie=0x0, duration=0.055s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
- cookie=0x0, duration=0.038s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,metadata=0xa18001e/0xffffffff,nw_src=192.0.2.1,nw_dst=192.0.2.2,nw_tos=0 actions=resubmit(,20)
+ cookie=0x0, duration=0.038s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,metadata=0xa16001e/0xffffffff,nw_src=192.0.2.1,nw_dst=192.0.2.2,nw_tos=0 actions=resubmit(,20)
  cookie=0x0, duration=0.023s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
  cookie=0x0, duration=0.007s, table=20, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip actions=pop:OXM_OF_IP_DSCP[],pop:NXM_OF_IP_SRC[],move:OXM_OF_METADATA[0..31]->NXM_OF_IP_DST[],output:2
 $ CAPTURE_DIR=$(mktemp -d /tmp/lab22-composite.XXXXXX)
@@ -962,11 +962,17 @@ EOF
 $ sudo ovs-appctl ofproto/trace br-need 'in_port=1,icmp,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=10.22.0.10,nw_dst=10.22.0.30,nw_ttl=64,icmp_type=8,icmp_code=0'
 ```
 
-Evidence type: simulation, interpreted with the exact-tag `actset_output` source at `include/openvswitch/meta-flow.h:734-745` and `ofproto/ofproto-dpif-xlate.c:6066-6093`. The positive control is scoped to output-selection semantics.
+This trace's output is not yet captured in this document. The expected shape is legible from the flow set and the source cited below: table 0 matches, `write_actions(output:2)` sets `actset_output` to port 2 per `xlate_write_actions__` at `ofproto/ofproto-dpif-xlate.c:6066-6093`, `goto_table:10` proceeds, table 10 then matches `actset_output=2` and adds the same output to the action set again, and the action set executes at the end of the pipeline. What this document cannot respell without a live run is the exact table-by-table trace formatting, the datapath port number the trace would print on the `Datapath actions:` line, since OpenFlow port 2 does not necessarily equal its kernel datapath port number, as seen elsewhere in this lab, and any megaflow wildcard detail the real translator would choose. Capture this trace on the live pipeline above before treating its output as part of the lab's evidence.
+
+Evidence type: simulation, interpreted with the exact-tag `actset_output` source at `include/openvswitch/meta-flow.h:734-745` and `ofproto/ofproto-dpif-xlate.c:6066-6093`. The positive control is scoped to output-selection semantics. The trace output supporting this control has not been captured; the citation stands on its own until it is.
 
 ### `ct_mark` is a positive control for connection-owned classification
 
-If the classification belongs to a connection, `ct_mark` is the correct persistent carrier. A first packet can commit the mark and later packets can recover it with a lookup in the same zone. It is not an arbitrary per-packet result: two datagrams on the same five-tuple cannot simultaneously recover different stored marks merely because their lengths differ.
+If the classification belongs to a connection, `ct_mark` is the correct persistent carrier. A first packet can commit the mark, and a lookup in the same zone, on that packet or a later one, can then recover it. It is not an arbitrary per-packet result: two datagrams on the same five-tuple cannot simultaneously recover different stored marks merely because their lengths differ.
+
+The lookup has to be real, and that constraint shapes the flow set more than it first appears to. `ct(commit,...)` with no `table=` argument commits the connection, but it does not, by itself, hand the committed value back to the packet that is still being translated. `ofproto/ofproto-dpif-xlate.c:6466-6468` clears `ct_state`, `ct_mark`, and the rest of the conntrack fields on the packet's own continuing path unconditionally, with the comment "The ct_* fields are only available in the scope of the 'recirc_table' call chain." The upstream `ct` action documentation says the same thing from the other side: a committing `exec(set_field:...->ct_mark)` populates `ct_mark` for "subsequent lookups... when the packet is sent to the connection tracker with the table specified", which is a description of a fork through the tracker that lands in a named table, not of the packet that issued the commit. So a design that commits the mark and then just resubmits, expecting the resubmitted copy to already carry the mark, is asking for something the commit action does not do. What has to happen instead is a second, genuine pass through the connection tracker, using the `table=` argument on `ct(...)` to fork a copy that is reinjected with fresh `ct_state` and `ct_mark` populated from whatever is now stored for that connection. This lab's own Experiment 4 already relies on exactly this combination: `ct(commit,zone=2210,nat(src=192.0.2.1),table=20)` both commits and forks to table 20 in one action, and the table-20 counters there prove the forked copy arrives with the conntrack-derived fields ready to match.
+
+The corrected flow set applies the same idiom to `ct_mark`. The `+new` branch commits the mark and forks to table 20 in the same action, so the forked copy that lands in table 20 is a genuine post-commit lookup and arrives with `ct_mark=1` already set. The `+est` branch has nothing new to commit, so it issues its own fresh `ct(table=20,zone=2220)` lookup, which populates `ct_mark` from the connection state stored by the earlier commit. Both branches reach table 20 only by way of an actual conntrack round-trip, which is why table 20 can match `ct_mark=1` on either path:
 
 ```bash
 $ sudo ovs-appctl dpctl/flush-conntrack zone=2220
@@ -974,15 +980,15 @@ $ sudo ovs-ofctl -O OpenFlow15 del-flows br-need
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-need - <<'EOF'
 table=0,priority=200,in_port=1,udp,ct_state=-trk actions=ct(table=10,zone=2220)
 table=0,priority=0 actions=drop
-table=10,priority=210,udp,ct_state=+new+trk actions=ct(commit,zone=2220,exec(set_field:1->ct_mark)),resubmit(,20)
-table=10,priority=200,udp,ct_state=+est+trk,ct_mark=1 actions=resubmit(,20)
+table=10,priority=210,udp,ct_state=+new+trk actions=ct(commit,zone=2220,exec(set_field:1->ct_mark),table=20)
+table=10,priority=200,udp,ct_state=+est+trk actions=ct(table=20,zone=2220)
 table=10,priority=0 actions=drop
-table=20,priority=200,udp,ct_mark=1 actions=output:2
+table=20,priority=200,udp,ct_state=+trk,ct_mark=1 actions=output:2
 table=20,priority=0 actions=drop
 EOF
 ```
 
-Evidence type: parser and exact-tag source contract. The connection-owned live behavior is exercised again in Experiments 11 and 15 with zone-specific counters and dumps.
+Evidence type: parser-verified flow syntax and exact-tag source contract, not a live capture in this document. `ofproto/ofproto-dpif-xlate.c:6394-6472` (`compose_conntrack_action`) is the complete function that this reasoning is drawn from: it shows `xlate_commit_actions` running first, the `exec` action populating `ct_mark` on the current flow before the single datapath `ct` action is assembled, `put_ct_mark` writing that value into the same action that carries the commit flag, and the fork through `compose_recirculate_and_fork` happening only when `recirc_table` is set, before the continuing copy has its conntrack fields cleared. Experiments 11 and 15 exercise conntrack zones with live zone-specific counters and dumps, but neither matches on `ct_mark`; they are evidence for zone isolation and commit and lookup mechanics generally, not for this specific carrier.
 
 ### Evidence, falsifier, and conclusion
 
@@ -1234,11 +1240,15 @@ struct frozen_metadata {
 };
 ```
 
-Four members. Tunnel parameters, OpenFlow metadata, the register bank, ingress port. `pkt_mark` is not among them, which is exactly why it survives a `resubmit` and not a `ct()`. Every tunnel carrier in the table above is a member of `struct flow_tnl` and therefore rides along inside the first member.
+Four members. Tunnel parameters, OpenFlow metadata, the register bank, ingress port. `pkt_mark` is not among them, which is exactly why it survives a `resubmit` and not the `ct()` in this pipeline. Every tunnel carrier in the table above is a member of `struct flow_tnl` and therefore rides along inside the first member. Call this the userspace continuation channel: it is what `ofproto/ofproto-dpif-rid.c` freezes and thaws across the explicit pause that a `ct(table=N,...)` recirculation creates, and membership in the struct is the complete test for whether a field survives that specific pause.
 
-This is the most useful thing in the experiment, so state it as a rule rather than as a result about one field. Before choosing any carrier for a pipeline that recirculates, check it against that struct. If it is not in there, it does not survive, no matter how well it behaves in a trace that never recirculates. A trace without a recirculation cannot tell you the difference, and that is how this class of bug reaches production.
+But that struct is not the only way a value can outlive a recirculation, and stating the rule as membership alone overclaims what the struct governs. There is a second, independent channel that has nothing to do with freezing userspace context: a masked write to a datapath-key field commits into the kernel's own flow key before the recirculating action is even emitted. `compose_conntrack_action` calls `xlate_commit_actions(ctx)` at `ofproto/ofproto-dpif-xlate.c:6424-6426` before it composes the `ct` action itself, with the comment "Ensure that any prior actions are applied before composing the new conntrack action." For `pkt_mark` specifically, that commit step is `commit_set_pkt_mark_action` at `lib/odp-util.c:8593-8614`, which compares the packet's current `pkt_mark` against the base flow's `pkt_mark` and, if they differ, hands both to the shared `commit()` helper at `lib/odp-util.c:7857-7882`. That helper decides whether the write is a full exact match or a genuine masked partial update (`fully_masked` at line 7864) and, for a masked update, emits a masked-set datapath action rather than a full-field set. On the kernel side, `execute_masked_set_action` at `datapath/actions.c:1144-1147` shows what that action does on arrival: for `OVS_KEY_ATTR_SKB_MARK` it applies `OVS_SET_MASKED` to the socket buffer's mark field, then copies that same value into the physical mark field of the kernel's own flow key, `flow_key.phy.skb_mark`, which is an assignment into the actual kernel flow key the recirculation resumes against, not into any userspace freeze structure. A value that reaches the packet by this path survives the recirculation because the kernel's own key now carries it, independent of `struct frozen_metadata` entirely.
 
-Evidence type: live counters on two mutually exclusive branches for six carriers, plus a paired control for `pkt_mark` with and without recirculation, plus the source declaration that explains the split. Any carrier in the table reaching a distribution other than the one shown, or `pkt_mark` succeeding across the recirculation, would falsify this.
+So there are two channels, and they answer different questions. The frozen-metadata channel asks: is this field one of the four members that userspace explicitly freezes and restores across the pause. The masked-commit channel asks: did this write produce a masked datapath action, installed into the kernel key, before the pause began. `pkt_mark` fails the first question unconditionally, by inspection of the struct. Whether a given `pkt_mark` write passes the second question is not something the struct can answer. It depends on whether that particular write was significant enough, against that particular base flow, to be committed as a masked action rather than folded away as a no-op, which is a fact about the installed datapath flow and not about any userspace struct. That fact is checkable, not assumed: the way to confirm it for any given pipeline is to read the installed kernel flow with `ovs-appctl dpctl/dump-flows type=ovs` and look for a `set(skb_mark(value/mask))` action (or an equivalent masked-set nested inside a `clone(...)` or `check_pkt_len(...)` action) sitting ahead of the `ct`/`recirc` action in that same flow. This experiment's own `pkt_mark` control above did not include that datapath-level check, so it establishes only that the write, as constructed here, did not survive across the `ct()` in this pipeline. It does not by itself rule out a differently constructed `pkt_mark` write surviving by the second channel, and it should not be read as having tested for that.
+
+This is the most useful thing in the experiment, so state it as a rule rather than as a result about one field. Before choosing any carrier for a pipeline that recirculates, check it against two things, not one: is it a member of `struct frozen_metadata`, and if not, does the write actually produce a masked commit into the datapath key that the installed flow shows ahead of the recirculating action. A field that is neither survives nothing, no matter how well it behaves in a trace that never recirculates. A trace without a recirculation cannot tell you the difference, and that is how this class of bug reaches production.
+
+Evidence type: live counters on two mutually exclusive branches for six carriers, plus a paired control for `pkt_mark` with and without recirculation, plus the source declaration that explains the frozen-metadata channel, plus source-grounded reasoning (not a live capture in this document) for the second, masked-commit channel. Any carrier in the table reaching a distribution other than the one shown would falsify the frozen-metadata channel as stated. A field with no `struct frozen_metadata` membership and no masked datapath-key write ahead of the recirculating action nonetheless surviving would falsify the two-channel model as stated here.
 
 ## Part B: what remains possible but becomes costly
 
@@ -1673,7 +1683,7 @@ Conjunction is the fair factorization for independent predicates. It can establi
 
 ### Evidence, falsifier, and conclusion
 
-All four alternatives passed complete small oracles. Any mismatch would falsify functional equivalence. Literal rules, table paths, conjunction, and monolithic actions remain real register-free solutions after metadata is locked. Their different scaling shapes, not basic correctness, are the subject of Experiment 12.
+All four alternatives passed complete small oracles. Any mismatch would falsify functional equivalence. Literal rules, table paths, conjunction, and monolithic actions remain real register-free solutions after metadata is locked. Their different scaling shapes, not basic correctness, are the subject of Experiment 13.
 
 ## Experiment 13: measured multi-consumer scale
 
@@ -3131,9 +3141,9 @@ The unconditional proof is information convergence. It proves the need for a car
 
 The numbered-register proof is conditional. It is valid only while the complete Experiment 8 contract remains pinned. Free metadata, paths, controller literals, a permitted packet or tunnel field, a restoration-only consumer, or connection-owned semantics each reopen a register-free solution.
 
-That conditionality is measured, not assumed. Experiment 9 substituted six carriers into Experiment 8's own pipeline and found that `reg5[0]` and three tunnel fields also satisfy the written contract, which is why the conclusion is worded as a claim about the register bank being unowned rather than about `reg0` being unique. It also found the one carrier that fails, and the reason it fails, which is the more portable result: `pkt_mark` is absent from `struct frozen_metadata`, so it cannot cross a recirculation no matter how well it behaves without one.
+That conditionality is measured, not assumed. Experiment 9 substituted six carriers into Experiment 8's own pipeline and found that `reg5[0]` and three tunnel fields also satisfy the written contract, which is why the conclusion is worded as a claim about the register bank being unowned rather than about `reg0` being unique. It also found the one carrier that fails as constructed, and the reason it fails is the more portable result, provided it is stated with its actual scope: `pkt_mark` is absent from `struct frozen_metadata`, so a write to it gets no help from the userspace continuation channel that carries the tunnel and register fields across this recirculation. That is not the only channel a field can use, since a masked write that commits into the datapath key ahead of the recirculating action can also survive, independent of the struct; Experiment 9's own `pkt_mark` write did not survive here, but the experiment did not inspect the installed datapath flow to confirm whether that second channel was even engaged, so the result establishes the struct's verdict for this carrier and this pipeline, not a blanket claim that no `pkt_mark` write can ever cross a recirculation.
 
-The hardship proof compares working designs. Path factoring is allowed to tie the register design for two stable result classes. Conjunction is counted with its correct 92-rule one-consumer shape, not as 1,002 literal pairs. The five large predicate designs passed the same 1,071-case oracle, 1,000 configured pairs and 71 partial or fully unknown cases, before costs were compared.
+The hardship proof compares working designs. Path factoring is allowed to tie the register design for two stable result classes. Conjunction is counted with its correct 77-rule one-consumer shape, not as 1,002 literal pairs. The five large predicate designs passed the same 1,071-case oracle, 1,000 configured pairs and 71 partial or fully unknown cases, before costs were compared.
 
 The equivalence result is bounded by its encoding, not only by its input domain. Experiment 14 shows that the same register design numbering its classes from zero forwards an unclassified packet that every other design drops. The oracle's clean sheet on the 71 unconfigured cases is therefore a property of Phase B reserving zero and dropping by default, and it is not transferable to a register design that does neither.
 
@@ -3242,7 +3252,7 @@ No Lab 22 namespace, link, bridge, group, TLV mapping, helper, manifest, backgro
 5. Why does the presence of a Geneve port not by itself make `tun_id` unusable as temporary state?
 6. Name the constraints that make `reg0[0]` mandatory in Experiment 8.
 7. Why does path factoring tie the register design for 200 mappings and two stable result classes, yet become problematic for 64 combinations across six consumers?
-8. Derive the one-consumer conjunction count of 92 rules and 300 conjunction action instances.
+8. Derive the one-consumer conjunction count of 77 rules and 140 conjunction action instances.
 9. Why did the stable UDP packets return to `+new` after the partial update even though an established entry still existed?
 10. A pipeline needs a 12-bit tenant, 16-bit output port, 3-bit service index, and four flags through recirculation. Are numbered registers automatically required?
 
@@ -3255,7 +3265,7 @@ No Lab 22 namespace, link, bridge, group, TLV mapping, helper, manifest, backgro
 5. `tun_id` can be written and matched before output. A fair pipeline can consume the scratch value and restore or replace it with the intended VNI before tunnel output. It is illegal only when the VNI owner does not grant that use or restoration is not guaranteed.
 6. Packet bytes cannot be touched, all metadata bits remain live, host, ingress, VNI, and TLV owners remain intact, conntrack cannot store the Boolean, the consumer requires direct matching, both sizes share one continuation, and controller or path expansion is forbidden.
 7. Two class paths need 200 mapping rules plus 12 shared path rules, matching the register rule count and one-rule update. Sixty-four combinations across six consumers calculate to 384 path tables, beyond the live 254-table limit.
-8. Fifty source rules plus 20 port rules plus 20 combination rules plus 2 fixed rules equals 92. Each source rule has four conjunction actions, giving 200, and each port rule has five, giving 100 more.
+8. Fifty source rules plus 20 port rules plus 4 combination rules plus 1 drop rule plus 2 fixed rules equals 77. Each source rule carries two conjunction actions, one per service class, giving 100. Each port rule carries two conjunction actions, one per security class, giving 40 more. The 4 combination rules and the drop rule consume `conj_id` and emit a plain output, resubmit, or drop, so they add no further conjunction actions. The total is 100 plus 40, which is 140. Scaling to six consumers repeats the 75 per-stage rules (50 source, 20 port, 4 combination, 1 drop) across six stages for 450 policy rules plus the 2 fixed rules, giving 452, and repeats the 140 conjunction actions six times for 840.
 9. The lookup moved to zone 2220 while commit remained in 2210. The old established entry existed only in 2210, so every lookup in 2220 returned new and every commit refreshed the other zone.
 10. No. The values total 35 bits and fit in free 64-bit metadata. Numbered registers become required only if metadata is already live or owned and the other Experiment 8 constraints are also pinned.
 
