@@ -1205,7 +1205,7 @@ A word on why the prediction is phrased that way rather than as a count. An earl
 
 State walk: enable DEBUG logging on both chassis, immediately before this one experiment; each host records its log inode and line mark; both datapath caches and exact zones are cleared; one ping creates original and resumed slow-path entries in both directions; inode stability excludes rotation; only new `put[create]` records are copied verbatim to raw files and then counted.
 
-Enable DEBUG on both chassis, saving the exact prior state first so it can be restored precisely at teardown:
+Enable DEBUG on both chassis, saving the exact prior state first so it can be restored precisely at teardown. Chassis A:
 
 ```bash
 $ sudo ovs-appctl vlog/list | awk '$1=="ofproto_dpif_upcall" || $1=="ofproto_dpif_xlate" || $1=="dpif" {print $1 "=" $4} $1=="dpif" {rate=($0 ~ /rate limiting disabled/) ? "disabled" : "enabled"} END {print "dpif_rate_limit=" rate}' | sudo tee /tmp/lab24_vlog_state
@@ -1220,20 +1220,34 @@ $ sudo ovs-appctl vlog/set dpif:file:dbg
 $ sudo ovs-appctl vlog/disable-rate-limit dpif
 ```
 
-Record log device, inode, size, and line mark on each chassis before generating traffic, and save the mark to a file rather than reading it off the screen. This matters more than it looks. The line count below is a property of this host at this moment: on the machine these captures came from, Chassis B's log stood at 918114 lines, and on a later run of the same lab on the same host it stood at 947855. Typing a number you read in a document slices roughly thirty thousand unrelated lines and silently reports the wrong answer. Save it, then use the saved value.
+Chassis B, the same commands, and note that the saved value is not the same:
+
+```bash
+$ sudo ovs-appctl vlog/list | awk '$1=="ofproto_dpif_upcall" || $1=="ofproto_dpif_xlate" || $1=="dpif" {print $1 "=" $4} $1=="dpif" {rate=($0 ~ /rate limiting disabled/) ? "disabled" : "enabled"} END {print "dpif_rate_limit=" rate}' | sudo tee /tmp/lab24_vlog_state
+dpif=INFO
+ofproto_dpif_upcall=INFO
+ofproto_dpif_xlate=INFO
+dpif_rate_limit=disabled
+```
+
+This host had already had `dpif` rate limiting disabled by earlier work and never had it turned back on. That is exactly why the teardown restores from this file rather than resetting to a default: a teardown that assumed "enabled" would silently change a setting this host was deliberately left with. Save what is there, restore what you saved.
+
+Rate limiting matters here for a specific reason. The `dpif` module shares one rate-limit bucket, and the records this experiment needs are the same records the revalidator's routine bookkeeping produces in bulk. With the limiter active the install lines you are trying to capture are the ones most likely to be dropped, so the capture can come back short while the switch behaved perfectly.
+
+Record log device, inode, size, and line mark on each chassis before generating traffic, and save the mark to a file rather than reading it off the screen. This matters more than it looks. The line count below is a property of this host at this moment: on the machine these captures came from, Chassis B's log stood at 949325 lines, and on earlier runs of the same lab on the same host it stood at 918114 and then 947855. Typing a number you read in a document slices tens of thousands of unrelated lines and silently reports the wrong answer. Save it, then use the saved value.
 
 Chassis A:
 
 ```bash
 $ sudo stat -Lc '%d:%i %s %n' /var/log/openvswitch/ovs-vswitchd.log
-64768:5095 114985 /var/log/openvswitch/ovs-vswitchd.log
+64768:5129 26422 /var/log/openvswitch/ovs-vswitchd.log
 $ sudo wc -l /var/log/openvswitch/ovs-vswitchd.log
-1154 /var/log/openvswitch/ovs-vswitchd.log
+238 /var/log/openvswitch/ovs-vswitchd.log
 $ sudo sh -c "wc -l < /var/log/openvswitch/ovs-vswitchd.log | tr -d ' ' > /tmp/lab24_log_mark"
 $ sudo stat -Lc '%d:%i' /var/log/openvswitch/ovs-vswitchd.log | sudo tee /tmp/lab24_log_inode
-64768:5095
+64768:5129
 $ sudo cat /tmp/lab24_log_mark
-1154
+238
 ```
 
 The printed count and the saved count are the same number. Save it anyway, because every later command in this experiment reads the file rather than the number, which is what makes the procedure portable to a host whose log is a different length.
@@ -1242,90 +1256,94 @@ Chassis B:
 
 ```bash
 $ sudo stat -Lc '%d:%i %s %n' /var/log/openvswitch/ovs-vswitchd.log
-64768:1763 88845067 /var/log/openvswitch/ovs-vswitchd.log
+64768:1763 92419380 /var/log/openvswitch/ovs-vswitchd.log
 $ sudo wc -l /var/log/openvswitch/ovs-vswitchd.log
-918114 /var/log/openvswitch/ovs-vswitchd.log
+949325 /var/log/openvswitch/ovs-vswitchd.log
 $ sudo sh -c "wc -l < /var/log/openvswitch/ovs-vswitchd.log | tr -d ' ' > /tmp/lab24_log_mark"
 $ sudo stat -Lc '%d:%i' /var/log/openvswitch/ovs-vswitchd.log | sudo tee /tmp/lab24_log_inode
 64768:1763
 $ sudo cat /tmp/lab24_log_mark
-918114
+949325
 ```
 
-Your number here will not be 918114. It is whatever your Chassis B log happens to contain, and the point of saving it is that nothing downstream needs to know.
+Your number here will not be 949325, and the gap between the two hosts is the point: 238 lines against nearly a million. It is whatever your Chassis B log happens to contain, and the reason for saving it is that nothing downstream needs to know.
 
-Delete old datapath flows and exact zones, then send one ping from A. Chassis A:
+Delete old datapath flows and exact zones on both chassis, then send one ping from A. Chassis A:
 
 ```bash
 $ sudo ovs-appctl dpctl/del-flows
 $ sudo ovs-appctl dpctl/flush-conntrack zone=1001
-```
-
-Chassis B:
-
-```bash
-$ sudo ovs-appctl dpctl/del-flows
-$ sudo ovs-appctl dpctl/flush-conntrack zone=2001
-```
-
-```bash
-$ sudo ip netns exec ns-a ping -c 1 -W 1 10.0.0.20
+$ sudo ovs-appctl revalidator/wait
+$ sudo ip netns exec ns-a ping -c 1 -W 3 10.0.0.20
 PING 10.0.0.20 (10.0.0.20) 56(84) bytes of data.
-64 bytes from 10.0.0.20: icmp_seq=1 ttl=64 time=1.90 ms
+64 bytes from 10.0.0.20: icmp_seq=1 ttl=64 time=2.30 ms
 
 --- 10.0.0.20 ping statistics ---
 1 packets transmitted, 1 received, 0% packet loss, time 0ms
-rtt min/avg/max/mdev = 1.902/1.902/1.902/0.000 ms
+rtt min/avg/max/mdev = 2.298/2.298/2.298/0.000 ms
 ```
 
 Verify the same inode before reading beyond the mark, so an unrelated log rotation cannot silently invalidate the line boundary. Do not verify it by eye: save the inode alongside the mark and compare programmatically, so the check either passes or fails rather than being narrated.
 
 ```bash
-$ sudo stat -Lc '%d:%i' /var/log/openvswitch/ovs-vswitchd.log | sudo tee /tmp/lab24_log_inode
-64768:1763
+$ sudo stat -Lc '%d:%i %s %n' /var/log/openvswitch/ovs-vswitchd.log
+64768:5129 77255 /var/log/openvswitch/ovs-vswitchd.log
 $ sudo sh -c 'test "$(stat -Lc %d:%i /var/log/openvswitch/ovs-vswitchd.log)" = "$(cat /tmp/lab24_log_inode)" && echo "inode unchanged: the mark is still valid" || echo "ROTATED: discard the mark and start again"'
 inode unchanged: the mark is still valid
 ```
 
-That command prints one of exactly two sentences, and you act on whichever it prints. The sizes below grew rather than reset, which is consistent with appends rather than rotation or truncation.
+That command prints one of exactly two sentences, and you act on whichever it prints. The size grew from 26422 to 77255, which is consistent with appends rather than rotation or truncation. Chassis B, the same check:
+
+```bash
+$ sudo stat -Lc '%d:%i %s %n' /var/log/openvswitch/ovs-vswitchd.log
+64768:1763 92468305 /var/log/openvswitch/ovs-vswitchd.log
+$ sudo sh -c 'test "$(stat -Lc %d:%i /var/log/openvswitch/ovs-vswitchd.log)" = "$(cat /tmp/lab24_log_inode)" && echo "inode unchanged: the mark is still valid" || echo "ROTATED: discard the mark and start again"'
+inode unchanged: the mark is still valid
+```
 
 Chassis A raw, full-action lines:
 
 ```bash
-$ sudo stat -Lc '%d:%i %s %n' /var/log/openvswitch/ovs-vswitchd.log
-64768:5095 148170 /var/log/openvswitch/ovs-vswitchd.log
 $ sudo sh -c "awk -v m=\$(cat /tmp/lab24_log_mark) 'NR>m' /var/log/openvswitch/ovs-vswitchd.log | grep 'put\[create\]' > /tmp/lab24_log_A.raw"
 $ sudo cat /tmp/lab24_log_A.raw
-2026-08-04T00:57:40.850Z|00010|dpif(handler1)|DBG|system@ovs-system: put[create] ufid:e1fe4d10-39d1-4b58-9e20-328819ee80f9 recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(zone=1001),recirc(0x1)
-2026-08-04T00:57:40.850Z|00002|dpif(handler2)|DBG|system@ovs-system: put[create] ufid:cec7e989-4de2-4ac7-bb86-8610c5db14da recirc_id(0x1),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0x21/0x23),ct_zone(0x3e9/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tos=0/0x3,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(commit,zone=1001),set(tunnel(tun_id=0x2a,dst=10.99.99.249,ttl=64,tp_dst=6081,flags(df|key))),3
-2026-08-04T00:57:40.851Z|00002|dpif(handler5)|DBG|system@ovs-system: put[create] ufid:6728ecc5-4dc1-4db5-93d3-687a0b1d7f73 recirc_id(0),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.249,dst=10.99.99.250,ttl=64/0,tp_src=47008/0,tp_dst=6081/0,flags(-df-csum+key)),in_port(3),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:ct(zone=1001),recirc(0x2)
-2026-08-04T00:57:40.851Z|00002|dpif(handler3)|DBG|system@ovs-system: put[create] ufid:deea03de-4579-410d-93e3-3d991cf74443 recirc_id(0x2),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.249,dst=10.99.99.250,ttl=64/0,tp_src=47008/0,tp_dst=6081/0,flags(-df-csum+key)),in_port(3),skb_mark(0/0),ct_state(0x2a/0x22),ct_zone(0x3e9/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:2
+2026-08-08T07:53:46.303Z|00009|dpif(handler112)|DBG|system@ovs-system: put[create] ufid:e1fe4d10-39d1-4b58-9e20-328819ee80f9 recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(zone=1001),recirc(0x10)
+2026-08-08T07:53:46.303Z|00002|dpif(handler110)|DBG|system@ovs-system: put[create] ufid:8e952a1d-2f7a-45df-8a9a-9dec4130cc79 recirc_id(0x10),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0x21/0x23),ct_zone(0x3e9/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tos=0/0x3,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(commit,zone=1001),set(tunnel(tun_id=0x2a,dst=10.99.99.249,ttl=64,tp_dst=6081,flags(df|key))),3
+2026-08-08T07:53:46.305Z|00002|dpif(handler113)|DBG|system@ovs-system: put[create] ufid:6728ecc5-4dc1-4db5-93d3-687a0b1d7f73 recirc_id(0),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.249,dst=10.99.99.250,ttl=64/0,tp_src=47008/0,tp_dst=6081/0,flags(-df-csum+key)),in_port(3),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:ct(zone=1001),recirc(0x11)
+2026-08-08T07:53:46.305Z|00002|dpif(handler111)|DBG|system@ovs-system: put[create] ufid:6d9693f1-af08-4ff4-8f65-65622e7d300a recirc_id(0x11),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.249,dst=10.99.99.250,ttl=64/0,tp_src=47008/0,tp_dst=6081/0,flags(-df-csum+key)),in_port(3),skb_mark(0/0),ct_state(0x2a/0x22),ct_zone(0x3e9/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:2
 $ sudo grep -c reg0 /tmp/lab24_log_A.raw || true
 0
-$ sudo grep -q 'actions:ct(zone=1001),recirc' /tmp/lab24_log_A.raw
-$ sudo grep -q 'actions:ct(commit,zone=1001)' /tmp/lab24_log_A.raw
-$ sudo grep -q 'set(tunnel(tun_id=0x2a,dst=10.99.99.249' /tmp/lab24_log_A.raw
-$ sudo grep -q 'actions:2' /tmp/lab24_log_A.raw
+```
+
+Now assert the semantic roles rather than a record count. Each `grep -qF` prints nothing and returns zero when the role is present, so a silent run is a passing run:
+
+```bash
+$ sudo grep -qF 'actions:ct(zone=1001),recirc' /tmp/lab24_log_A.raw
+$ sudo grep -qF 'actions:ct(commit,zone=1001),set(tunnel(tun_id=0x2a,dst=10.99.99.249' /tmp/lab24_log_A.raw
+$ sudo grep -qF 'actions:2' /tmp/lab24_log_A.raw
 ```
 
 Chassis B raw, full-action lines:
 
 ```bash
-$ sudo stat -Lc '%d:%i %s %n' /var/log/openvswitch/ovs-vswitchd.log
-64768:1763 88878869 /var/log/openvswitch/ovs-vswitchd.log
 $ sudo sh -c "awk -v m=\$(cat /tmp/lab24_log_mark) 'NR>m' /var/log/openvswitch/ovs-vswitchd.log | grep 'put\[create\]' > /tmp/lab24_log_B.raw"
 $ sudo cat /tmp/lab24_log_B.raw
-2026-08-04T00:57:40.831Z|00032|dpif(handler3)|DBG|system@ovs-system: put[create] ufid:aefc143e-5725-4544-a037-7c325ca4a130 recirc_id(0),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.250,dst=10.99.99.249,ttl=64/0,tp_src=13781/0,tp_dst=6081/0,flags(-df-csum+key)),in_port(3),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(zone=2001),recirc(0x7)
-2026-08-04T00:57:40.831Z|00011|dpif(handler2)|DBG|system@ovs-system: put[create] ufid:e49aff8b-0c01-4039-b28b-2e0e94c10a86 recirc_id(0x7),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.250,dst=10.99.99.249,ttl=64/0,tp_src=13781/0,tp_dst=6081/0,flags(-df-csum+key)),in_port(3),skb_mark(0/0),ct_state(0x21/0x23),ct_zone(0x7d1/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1,tos=0/0,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(commit,zone=2001),2
-2026-08-04T00:57:40.831Z|00035|dpif(handler3)|DBG|system@ovs-system: put[create] ufid:969fe144-7c87-4c6e-babd-b76c71e93809 recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:ct(zone=2001),recirc(0x8)
-2026-08-04T00:57:40.831Z|00014|dpif(handler2)|DBG|system@ovs-system: put[create] ufid:7c7f9dd0-6f2c-427e-9b6c-db2d0237dece recirc_id(0x8),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0x2a/0x22),ct_zone(0x7d1/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0x3,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:set(tunnel(tun_id=0x2a,dst=10.99.99.250,ttl=64,tp_dst=6081,flags(df|key))),3
+2026-08-08T07:53:46.333Z|00009|dpif(handler909)|DBG|system@ovs-system: put[create] ufid:69c24faf-e98e-45d4-8677-5e5a44e2cab3 recirc_id(0),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.250,dst=10.99.99.249,ttl=64/0,tp_src=13781/0,tp_dst=6081/0,flags(-df-csum+key)),in_port(3),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(zone=2001),recirc(0x6723)
+2026-08-08T07:53:46.333Z|00002|dpif(handler910)|DBG|system@ovs-system: put[create] ufid:b1f57589-5653-4ab6-9c63-d286f0e7f4a8 recirc_id(0x6723),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.250,dst=10.99.99.249,ttl=64/0,tp_src=13781/0,tp_dst=6081/0,flags(-df-csum+key)),in_port(3),skb_mark(0/0),ct_state(0x21/0x23),ct_zone(0x7d1/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1,tos=0/0,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(commit,zone=2001),2
+2026-08-08T07:53:46.333Z|00002|dpif(handler908)|DBG|system@ovs-system: put[create] ufid:8b73a694-ca07-4432-adcc-0688c26e7f39 recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:ct(zone=2001),recirc(0x6724)
+2026-08-08T07:53:46.334Z|00002|dpif(handler912)|DBG|system@ovs-system: put[create] ufid:17153a26-6c6f-453b-9e79-d38aa86384e3 recirc_id(0x6724),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0x2a/0x22),ct_zone(0x7d1/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0x3,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:set(tunnel(tun_id=0x2a,dst=10.99.99.250,ttl=64,tp_dst=6081,flags(df|key))),3
 $ sudo grep -c reg0 /tmp/lab24_log_B.raw || true
 0
-$ sudo grep -q 'actions:ct(zone=2001),recirc' /tmp/lab24_log_B.raw
-$ sudo grep -q 'actions:ct(commit,zone=2001)' /tmp/lab24_log_B.raw
-$ sudo grep -q 'set(tunnel(tun_id=0x2a,dst=10.99.99.250' /tmp/lab24_log_B.raw
-$ sudo grep -q 'actions:2' /tmp/lab24_log_B.raw
 ```
+
+Chassis B's role assertions are not the same three strings, and the difference is worth pausing on:
+
+```bash
+$ sudo grep -qF 'actions:ct(zone=2001),recirc' /tmp/lab24_log_B.raw
+$ sudo grep -qF 'actions:ct(commit,zone=2001),2' /tmp/lab24_log_B.raw
+$ sudo grep -qF 'actions:set(tunnel(tun_id=0x2a,dst=10.99.99.250' /tmp/lab24_log_B.raw
+```
+
+On Chassis A the commit and the tunnel output are one record, `actions:ct(commit,zone=1001),set(tunnel(...)),3`, and the local delivery is a bare `actions:2` belonging to the returning reply. On Chassis B the commit and the local delivery are one record, `actions:ct(commit,zone=2001),2`, and the tunnel output belongs to the reply. There is no bare `actions:2` anywhere in the Chassis B file. That asymmetry is not noise: it follows directly from which side originated the connection. A is where the request enters from a local port and leaves through the tunnel; B is where the request arrives from the tunnel and is delivered locally. Asserting the same three strings on both hosts, as an earlier version of this experiment did, silently fails on B while the switch is behaving exactly as intended.
 
 Port mapping makes the story readable. Numeric log `in_port(2)` is the local veth, OpenFlow port 1. Numeric `in_port(3)` is `genev_sys_6081`, behind OVSDB `gnv0` and OpenFlow port 10. The dpif mapping from setup established both numbers.
 
@@ -1333,7 +1351,7 @@ Each direction creates an original pass and a resumed pass, exactly the two-sect
 
 Tunnel attributes shown in an ingress key describe decoded received metadata. An outbound `set(tunnel())` action describes construction of the send path instead. Both directions appear in these logs, and neither must be trimmed when the action itself is part of what you are trying to prove; a shortened capture that drops the actions column would leave the commit-zone and tunnel-direction claims unverifiable.
 
-Each of those four `grep -q` commands printed nothing and returned zero, which is what a satisfied assertion looks like. Had any role been missing, the shell would have reported a nonzero status for that line and you would stop there rather than reading on.
+One detail that looks like a coincidence and is not. Two of the UFIDs above, `e1fe4d10-39d1-4b58-9e20-328819ee80f9` and `6728ecc5-4dc1-4db5-93d3-687a0b1d7f73`, are the same values earlier runs of this lab produced on this host. A UFID is a hash of the datapath flow key, so an identical key gives an identical UFID across runs. The two that changed, and the recirculation IDs alongside them, are the ones whose keys include per-run state. Do not treat a matching UFID as evidence that nothing was rebuilt, and do not treat a differing one as evidence of a fault.
 
 Timestamps, sequence numbers, handler thread names, UFIDs, recirculation IDs, outer UDP source ports, and the total number of post-mark records are all dynamic. The structural result that matters is that every required semantic role is present on each host, that the zone actions and tunnel directions are correct, and that there are zero direct `reg0` strings. The source schema from Experiment 9 remains the primary proof that no such field can exist; these logs are runtime corroboration for one specific run, not a substitute for that structural proof.
 
