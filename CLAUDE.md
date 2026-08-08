@@ -12,7 +12,7 @@ The instructor role (Claude) must demonstrate thorough understanding of OVS inte
 
 - OS: Ubuntu Server 22.04
 - OVS version: 2.17.9 (kernel datapath + userspace, both in use across labs)
-- OVS source code: `/home/engineer/ovs_lab/ovs` (already cloned, checked out to tag `v2.17.9`)
+- OVS source code: `/home/engineer/ovs` (already cloned, checked out to tag `v2.17.9`)
 - Scope: IPv4 only. No IPv6, no OVN, no DPDK, no SR-IOV, no Kubernetes, no cloud platform integrations unless explicitly started as a separate track.
 
 ---
@@ -30,11 +30,44 @@ scripts/
 
 ### Lab numbering
 
-Labs are numbered `01` through `NN` in sequence. As of 2026-06-25, no labs exist yet. The next new lab would be `01`.
+Labs are numbered `01` through `NN` in sequence, and the number carries the teaching order: a lab may assume everything numbered below it and must not depend on anything numbered above it. As of 2026-08-08 the highest number in use is `25`, so the next new lab would be `26`.
+
+Renumbering is allowed when the teaching order changes, and it is done with `git mv` so the history records a rename rather than a delete and an add. Commit `f3d0b7b` is the precedent. Two things must be updated in the same commit as any renumber: every prose cross-reference to the moved lab, and any runtime identifier that embeds a lab number. Prefer identifiers that carry no lab number at all, because a captured command output containing `ns24-a` cannot be renamed without re-running the capture that produced it.
+
+Two known numbering defects predate this note and are not yet resolved: `02` is used twice, by `02-access-ports` and `02-classifier-subtable-pipeline`, and `14-classifier-subtable-pipeline` duplicates the latter slug.
 
 ### Existing labs
 
-No labs have been authored yet.
+| NN | Slug | Topic |
+|---|---|---|
+| 01 | `foundation-diagnostic-toolkit` | The commands every later lab relies on |
+| 02 | `access-ports` | Untagged ports, one VLAN each |
+| 02 | `classifier-subtable-pipeline` | Duplicate number, see the note above |
+| 03 | `trunk-ports` | Tagged trunks and allowed VLAN sets |
+| 04 | `patch-ports` | Joining two bridges without a wire |
+| 05 | `internal-port-bridge-svi` | The bridge's own L3 interface |
+| 06 | `native-vlan-trunk-modes` | Native VLAN and the `vlan_mode` values |
+| 07 | `mac-learning-fdb-aging` | The forwarding database and how entries expire |
+| 08 | `port-mirroring-span-rspan` | Mirrors, and where a mirrored copy is made |
+| 09 | `bridge-fail-mode` | `secure` against `standalone`, and fail-open |
+| 10 | `multicast-snooping` | IGMP snooping and group state |
+| 11 | `datapath-upcalls` | Misses, upcalls, and flow installation |
+| 12 | `microflow-megaflow-classifier` | The two caches and their counters |
+| 13 | `conjunctive-matches` | `conjunction` and `conj_id` |
+| 14 | `classifier-subtable-pipeline` | Duplicate slug, see the note above |
+| 15 | `tuple-space-search-cost` | Subtable count and lookup cost |
+| 16 | `subtable-sorting-and-tss-lookup` | Why subtables sort by max priority |
+| 17 | `openflow-pipeline-tables-resubmit` | Tables, priorities, actions, `resubmit` |
+| 18 | `conntrack-fundamentals` | `ct()`, states, and the stateful firewall shape |
+| 19 | `ct-zones-metadata-registers` | Zones, and metadata against registers |
+| 20 | `recirculation-megaflow-partitioning` | `recirc_id` and how it splits megaflows |
+| 21 | `two-chassis-geneve-distributed-conntrack` | Two hosts, Geneve, dual-zone conntrack |
+| 22 | `why-a-carrier-is-necessary` | Why any carrier is needed, and the candidates |
+| 23 | `openflow-registers-fundamentals` | The register itself, one bridge, no tunnel |
+| 24 | `openflow-registers-reg0-across-chassis` | Register lifetime across conntrack and Geneve |
+| 25 | `when-registers-are-necessary` | Conditional necessity, and what alternatives cost |
+
+Labs 22 through 25 form one register curriculum and are meant to be read in order: why a carrier is necessary at all, then how a register behaves, then where its value stops surviving, then when a numbered register is specifically justified and what the alternatives cost.
 
 ---
 
@@ -87,7 +120,7 @@ Never abbreviate command output with `...` or `[truncated]` in a LAB.md. Show th
 
 Only make a technical claim when it is supported by one of the following:
 - A live command capture that appears in the document.
-- A specific file path and line number in `/home/engineer/ovs_lab/ovs` at tag `v2.17.9`.
+- A specific file path and line number in `/home/engineer/ovs` at tag `v2.17.9`.
 
 If a fact has not yet been verified, say so and investigate before writing it down.
 
@@ -162,7 +195,7 @@ When a student asks a question during a conversation, answer it fully. After ans
 
 ## Source code usage
 
-The OVS source at `/home/engineer/ovs_lab/ovs` is available for reference at any time. To cite a specific function or variable, give the file path relative to `/home/engineer/ovs_lab/ovs` and the line number, for example `lib/dpif-netdev.c:8235`. Always verify that the line number is accurate before writing it into a document by reading the file directly.
+The OVS source at `/home/engineer/ovs` is available for reference at any time. To cite a specific function or variable, give the file path relative to `/home/engineer/ovs` and the line number, for example `lib/dpif-netdev.c:8235`. Always verify that the line number is accurate before writing it into a document by reading the file directly.
 
 ---
 
