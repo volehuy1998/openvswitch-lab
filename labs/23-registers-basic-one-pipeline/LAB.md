@@ -1,4 +1,4 @@
-# Lab 22: OpenFlow registers inside one pipeline and across a patch boundary
+# Lab 23: Registers, the basics. Inside one pipeline and across a patch boundary
 
 This lab builds the OpenFlow register model from first principles. You will write whole registers and subfields, compare exact and masked matches, copy a variable field, expose `reg`, `xreg`, and `xxreg` aliasing, measure synchronized counters on live traffic, and test four less obvious lifetime mechanisms: action-set delay, group isolation, clone isolation, and explicit stack save and restore. Experiments 1 through 7, 9, and 10 use one bridge, `br-reg`. Experiment 8 adds a second bridge, `br-reg2`, because a switch boundary cannot be demonstrated from inside one switch.
 

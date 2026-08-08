@@ -1,4 +1,4 @@
-# Lab 22: Why a carrier is necessary
+# Lab 22: Registers, introduction. Why a pipeline needs scratch state at all
 
 An OpenFlow pipeline can decide something in one table and need that decision again in a later table. Sometimes the packet still carries everything the later table needs, and no extra machinery is required. Sometimes the fact has been destroyed by the time the later table runs, or never existed as a packet field at all, and something has to carry it forward. That something is what this lab calls a carrier.
 

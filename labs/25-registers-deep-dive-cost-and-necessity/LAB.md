@@ -1,4 +1,4 @@
-# Lab 25: When a numbered register is the necessary choice, and what alternatives cost
+# Lab 25: Registers, in depth. When one is necessary, and what the alternatives cost
 
 Lab 22 measured which carriers can hold a pipeline decision. Lab 23 taught the register mechanism. This lab asks the last question in the sequence: when does a pipeline need one, and what does a register save when a register-free design is still possible?
 

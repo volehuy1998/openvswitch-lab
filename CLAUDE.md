@@ -62,12 +62,14 @@ Two known numbering defects predate this note and are not yet resolved: `02` is 
 | 19 | `ct-zones-metadata-registers` | Zones, and metadata against registers |
 | 20 | `recirculation-megaflow-partitioning` | `recirc_id` and how it splits megaflows |
 | 21 | `two-chassis-geneve-distributed-conntrack` | Two hosts, Geneve, dual-zone conntrack |
-| 22 | `why-a-carrier-is-necessary` | Why any carrier is needed, and the candidates |
-| 23 | `openflow-registers-fundamentals` | The register itself, one bridge, no tunnel |
-| 24 | `openflow-registers-reg0-across-chassis` | Register lifetime across conntrack and Geneve |
-| 25 | `when-registers-are-necessary` | Conditional necessity, and what alternatives cost |
+| 22 | `registers-intro-why-scratch-state` | Introduction: why any carrier is needed, and the candidates |
+| 23 | `registers-basic-one-pipeline` | Basics: the register itself, one bridge, no tunnel |
+| 24 | `registers-advanced-conntrack-and-tunnels` | Advanced: lifetime across conntrack and Geneve |
+| 25 | `registers-deep-dive-cost-and-necessity` | In depth: conditional necessity, and what alternatives cost |
 
-Labs 22 through 25 form one register curriculum and are meant to be read in order: why a carrier is necessary at all, then how a register behaves, then where its value stops surviving, then when a numbered register is specifically justified and what the alternatives cost.
+Labs 22 through 25 form one register curriculum and are meant to be read in order. The slug names the stage so the sequence is legible from the directory listing alone: introduction, basics, advanced, in depth. Read as an argument, that is why a carrier is necessary at all, then how a register behaves, then where its value stops surviving, then when a numbered register is specifically justified and what the alternatives cost.
+
+A lab's number, its directory slug, and the `# Lab NN:` heading in its `LAB.md` must agree. They drifted apart once during the register renumbering, and a title claiming the wrong number is invisible to a cross-reference check, because the check reads it as a valid pointer to another lab.
 
 ---
 

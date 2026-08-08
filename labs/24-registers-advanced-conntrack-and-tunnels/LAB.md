@@ -1,4 +1,4 @@
-# Lab 24: Register lifetime across conntrack recirculation and a Geneve boundary
+# Lab 24: Registers, advanced. Lifetime across conntrack recirculation and a Geneve boundary
 
 A numbered OpenFlow register is local pipeline state. Ordinary immediate actions and `resubmit` can preserve it, and a conntrack continuation can freeze and restore it. A plain Geneve output does not automatically serialize that value. If a remote pipeline needs the sender's classification, policy must explicitly encode selected information in a wire-visible field, such as a mapped Geneve option, or recompute the classification remotely.
 
