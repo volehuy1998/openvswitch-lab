@@ -30,7 +30,7 @@ scripts/
 
 ### Lab numbering
 
-Labs are numbered `01` through `NN` in sequence, and the number carries the teaching order: a lab may assume everything numbered below it and must not depend on anything numbered above it. As of 2026-08-08 the highest number in use is `25`, so the next new lab would be `26`.
+Labs are numbered `01` through `NN` in sequence, and the number carries the teaching order: a lab may assume everything numbered below it and must not depend on anything numbered above it. As of 2026-08-08 the highest number in use is `24`, so the next new lab would be `25`.
 
 Renumbering is allowed when the teaching order changes, and it is done with `git mv` so the history records a rename rather than a delete and an add. Commit `f3d0b7b` is the precedent. Two things must be updated in the same commit as any renumber: every prose cross-reference to the moved lab, and any runtime identifier that embeds a lab number. Prefer identifiers that carry no lab number at all, because a captured command output containing `ns24-a` cannot be renamed without re-running the capture that produced it.
 
@@ -62,12 +62,13 @@ Two known numbering defects predate this note and are not yet resolved: `02` is 
 | 19 | `ct-zones-metadata-registers` | Zones, and metadata against registers |
 | 20 | `recirculation-megaflow-partitioning` | `recirc_id` and how it splits megaflows |
 | 21 | `two-chassis-geneve-distributed-conntrack` | Two hosts, Geneve, dual-zone conntrack |
-| 22 | `registers-intro-why-scratch-state` | Introduction: why any carrier is needed, and the candidates |
-| 23 | `registers-basic-one-pipeline` | Basics: the register itself, one bridge, no tunnel |
-| 24 | `registers-advanced-conntrack-and-tunnels` | Advanced: lifetime across conntrack and Geneve |
-| 25 | `registers-deep-dive-cost-and-necessity` | In depth: conditional necessity, and what alternatives cost |
+| 22 | `when-registers-are-necessary` | Whether any carrier is needed, which ones qualify, and what the alternatives cost |
+| 23 | `openflow-registers-fundamentals` | The register itself, one bridge plus a patch boundary, no tunnel |
+| 24 | `openflow-registers-reg0-across-chassis` | Lifetime across conntrack recirculation and a Geneve boundary |
 
-Labs 22 through 25 form one register curriculum and are meant to be read in order. The slug names the stage so the sequence is legible from the directory listing alone: introduction, basics, advanced, in depth. Read as an argument, that is why a carrier is necessary at all, then how a register behaves, then where its value stops surviving, then when a numbered register is specifically justified and what the alternatives cost.
+Labs 22 through 24 form one register curriculum and are meant to be read in order. The sequence puts motivation before mechanics: Lab 22 asks whether a carrier is necessary at all, measures which candidates can serve as one, and prices the register-free alternatives; Lab 23 then teaches the register mechanism and its lifetime rules inside one instance; Lab 24 carries those rules through a conntrack recirculation and across a tunnel, where the value stops surviving.
+
+Lab 22 leads because a reader who meets the mechanism first forms the belief that a numbered register is uniquely required, and a later lab then has to retract it. No lab in this curriculum may retract the central justification of an earlier one.
 
 A lab's number, its directory slug, and the `# Lab NN:` heading in its `LAB.md` must agree. They drifted apart once during the register renumbering, and a title claiming the wrong number is invisible to a cross-reference check, because the check reads it as a valid pointer to another lab.
 

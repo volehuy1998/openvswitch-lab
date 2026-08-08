@@ -10,12 +10,12 @@ readonly GENEVE_KEY=42
 readonly OPENFLOW=OpenFlow15
 readonly SOURCE_COMMIT=0bea06d9957e3966d94c48873cd9afefba1c2677
 readonly SOURCE_TREE=/home/engineer/ovs
-readonly STATE_FILE=/tmp/lab23_vlog_state
-readonly KEYS_FILE=/tmp/lab23_keys.txt
-readonly RAW_LOG_A=/tmp/lab23_log_A.raw
-readonly RAW_LOG_B=/tmp/lab23_log_B.raw
-readonly LOG_MARK_FILE=/tmp/lab23_log_mark
-readonly LOG_INODE_FILE=/tmp/lab23_log_inode
+readonly STATE_FILE=/tmp/lab24_vlog_state
+readonly KEYS_FILE=/tmp/lab24_keys.txt
+readonly RAW_LOG_A=/tmp/lab24_log_A.raw
+readonly RAW_LOG_B=/tmp/lab24_log_B.raw
+readonly LOG_MARK_FILE=/tmp/lab24_log_mark
+readonly LOG_INODE_FILE=/tmp/lab24_log_inode
 readonly -a DBG_MODULES=(ofproto_dpif_upcall ofproto_dpif_xlate dpif)
 
 if [[ ${EUID} -eq 0 ]]; then
@@ -39,7 +39,8 @@ require_commands() {
     done
 }
 
-readonly ENS36_IP="$(ip -4 -brief addr show ens36 2>/dev/null | awk '{print $3}' | cut -d/ -f1)"
+ENS36_IP=$(ip -4 -brief addr show ens36 2>/dev/null | awk '{print $3}' | cut -d/ -f1)
+readonly ENS36_IP
 
 case "${ENS36_IP}" in
     10.99.99.250)
@@ -164,7 +165,7 @@ save_debug_state() {
 }
 
 restore_debug_state() {
-    local key value listing expected_rate= unknown_rate=0
+    local key value listing expected_rate='' unknown_rate=0
 
     if [[ ! -f ${STATE_FILE} ]]; then
         echo "No saved debug state exists; no vlog setting was changed."

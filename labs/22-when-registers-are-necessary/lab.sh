@@ -6,22 +6,19 @@
 
 set -euo pipefail
 
-readonly BRIDGE=br-carrier
+readonly BRIDGE=br-need
 readonly OPENFLOW=OpenFlow15
 readonly TUNNEL_PORT=gnv0
 readonly UNDERLAY_LOCAL=10.90.22.1
 readonly UNDERLAY_REMOTE=10.90.22.2
 readonly SECOND_SOURCE_IP=10.22.0.20
-readonly UNDERLAY_NS=ns-car-und
-readonly UNDERLAY_HOST_PORT=n-car-und
-readonly UNDERLAY_NS_PORT=p-car-und
+readonly UNDERLAY_NS=ns22-und
+readonly UNDERLAY_HOST_PORT=n22-und
+readonly UNDERLAY_NS_PORT=p22-und
 readonly -a ZONES=(2210 2220)
-# Every directory the experiments create with mktemp -d shares this prefix, so
-# teardown can find them without being told which run created which one.
-readonly WORK_PREFIX=/tmp/reg-why-
-readonly -a NAMESPACES=(ns-car-src ns-car-a ns-car-b ns-car-c)
-readonly -a HOST_PORTS=(n-car-src n-car-a n-car-b n-car-c)
-readonly -a NS_PORTS=(p-car-src p-car-a p-car-b p-car-c)
+readonly -a NAMESPACES=(ns22-src ns22-a ns22-b ns22-c)
+readonly -a HOST_PORTS=(n22-src n22-a n22-b n22-c)
+readonly -a NS_PORTS=(p22-src p22-a p22-b p22-c)
 readonly -a MACS=(
     00:00:00:22:00:10
     00:00:00:22:00:30
@@ -40,8 +37,7 @@ require_root() {
 require_commands() {
     local command_name
 
-    for command_name in awk conntrack find grep ip ls ovs-appctl ovs-ofctl \
-        ovs-vsctl ping python3 rmdir stat sysctl tcpdump; do
+    for command_name in awk conntrack grep ip ovs-appctl ovs-ofctl ovs-vsctl ping sysctl; do
         if ! command -v "${command_name}" >/dev/null 2>&1; then
             echo "Required command not found: ${command_name}" >&2
             exit 1
@@ -154,9 +150,6 @@ build_underlay() {
     ip link set "${UNDERLAY_NS_PORT}" netns "${UNDERLAY_NS}"
     sysctl -qw "net.ipv6.conf.${UNDERLAY_HOST_PORT}.disable_ipv6=1"
     ip netns exec "${UNDERLAY_NS}" sysctl -qw net.ipv6.conf.all.disable_ipv6=1
-    ip netns exec "${UNDERLAY_NS}" sysctl -qw net.ipv6.conf.default.disable_ipv6=1
-    ip netns exec "${UNDERLAY_NS}" sysctl -qw \
-        "net.ipv6.conf.${UNDERLAY_NS_PORT}.disable_ipv6=1"
     ip addr add "${UNDERLAY_LOCAL}/24" dev "${UNDERLAY_HOST_PORT}"
     ip link set "${UNDERLAY_HOST_PORT}" up
     ip netns exec "${UNDERLAY_NS}" ip link set lo up
@@ -168,45 +161,19 @@ build_underlay() {
         "options:remote_ip=${UNDERLAY_REMOTE}" options:key=flow ofport_request=5
 }
 
-# Static neighbour entries in both directions, so no experiment depends on ARP
-# resolving through whatever pipeline that experiment happens to have installed.
-#
-# The forward entries let the source namespace reach each endpoint. The reverse
-# entries let each endpoint answer the source. Both source addresses are pinned
-# because the experiments alternate between them and both resolve to one MAC on
-# one interface, which is the property the topology relies on.
-#
-# Without the reverse entries, any experiment whose evidence depends on an
-# endpoint originating a reply fails from a clean baseline: the endpoint has no
-# entry for the source, so it broadcasts an ARP request that a policy pipeline
-# with no ARP rule silently drops.
 pin_neighbours() {
-    local index
-
-    for index in 1 2 3; do
-        ip netns exec "${NAMESPACES[0]}" ip neigh replace "${IPS[index]}" \
-            lladdr "${MACS[index]}" dev "${NS_PORTS[0]}" nud permanent
-        ip netns exec "${NAMESPACES[index]}" ip neigh replace "${IPS[0]}" \
-            lladdr "${MACS[0]}" dev "${NS_PORTS[index]}" nud permanent
-        ip netns exec "${NAMESPACES[index]}" ip neigh replace \
-            "${SECOND_SOURCE_IP}" lladdr "${MACS[0]}" \
-            dev "${NS_PORTS[index]}" nud permanent
-    done
-}
-
-verify_neighbours() {
-    local index
-
-    for index in 1 2 3; do
-        ip netns exec "${NAMESPACES[0]}" ip neigh show dev "${NS_PORTS[0]}" | \
-            grep -Fq "${IPS[index]} lladdr ${MACS[index]} PERMANENT"
-        ip netns exec "${NAMESPACES[index]}" ip neigh show \
-            dev "${NS_PORTS[index]}" | \
-            grep -Fq "${IPS[0]} lladdr ${MACS[0]} PERMANENT"
-        ip netns exec "${NAMESPACES[index]}" ip neigh show \
-            dev "${NS_PORTS[index]}" | \
-            grep -Fq "${SECOND_SOURCE_IP} lladdr ${MACS[0]} PERMANENT"
-    done
+    ip netns exec ns22-src ip neigh replace 10.22.0.30 \
+        lladdr 00:00:00:22:00:30 dev p22-src nud permanent
+    ip netns exec ns22-src ip neigh replace 10.22.0.40 \
+        lladdr 00:00:00:22:00:40 dev p22-src nud permanent
+    ip netns exec ns22-src ip neigh replace 10.22.0.50 \
+        lladdr 00:00:00:22:00:50 dev p22-src nud permanent
+    ip netns exec ns22-a ip neigh replace 10.22.0.10 \
+        lladdr 00:00:00:22:00:10 dev p22-a nud permanent
+    ip netns exec ns22-b ip neigh replace 10.22.0.10 \
+        lladdr 00:00:00:22:00:10 dev p22-b nud permanent
+    ip netns exec ns22-c ip neigh replace 10.22.0.10 \
+        lladdr 00:00:00:22:00:10 dev p22-c nud permanent
 }
 
 verify() {
@@ -228,19 +195,27 @@ verify() {
         [[ ${actual} == $((index + 1)) ]]
         ip netns exec "${NAMESPACES[index]}" ip -4 -o addr show \
             dev "${NS_PORTS[index]}" | grep -Fq "${IPS[index]}/24"
+        [[ $(sysctl -n "net.ipv6.conf.${HOST_PORTS[index]}.disable_ipv6") == 1 ]]
+        [[ $(ip netns exec "${NAMESPACES[index]}" \
+            sysctl -n net.ipv6.conf.all.disable_ipv6) == 1 ]]
     done
-    ip netns exec ns-car-src ip -4 -o addr show dev p-car-src | \
+    ip netns exec ns22-src ip -4 -o addr show dev p22-src | \
         grep -Fq "${SECOND_SOURCE_IP}/24"
     namespace_exists "${UNDERLAY_NS}"
     link_exists "${UNDERLAY_HOST_PORT}"
     [[ $(ovs-vsctl get Interface "${TUNNEL_PORT}" ofport) == 5 ]]
     ping -q -c 1 -W 1 "${UNDERLAY_REMOTE}" >/dev/null
-    verify_neighbours
+    ip netns exec ns22-a ip neigh show 10.22.0.10 dev p22-a | \
+        grep -Fq '00:00:00:22:00:10 PERMANENT'
+    ip netns exec ns22-b ip neigh show 10.22.0.10 dev p22-b | \
+        grep -Fq '00:00:00:22:00:10 PERMANENT'
+    ip netns exec ns22-c ip neigh show 10.22.0.10 dev p22-c | \
+        grep -Fq '00:00:00:22:00:10 PERMANENT'
     for zone in "${ZONES[@]}"; do
         zone_is_empty "${zone}"
     done
 
-    echo "Verified ${BRIDGE}: secure, ${OPENFLOW}, system datapath, no controller, ofports 1 through 5, all addresses, underlay reachability, forward and reverse permanent neighbours, and empty reserved zones."
+    echo "Verified ${BRIDGE}: secure, ${OPENFLOW}, system datapath, no controller, ofports 1 through 5, all addresses, underlay reachability, and empty reserved zones."
 }
 
 up() {
@@ -253,7 +228,7 @@ up() {
     for index in "${!NAMESPACES[@]}"; do
         build_endpoint "${index}"
     done
-    ip netns exec ns-car-src ip addr add "${SECOND_SOURCE_IP}/24" dev p-car-src
+    ip netns exec ns22-src ip addr add "${SECOND_SOURCE_IP}/24" dev p22-src
     build_underlay
     pin_neighbours
     verify
@@ -272,48 +247,6 @@ flush_zone() {
         fi
     fi
     zone_is_empty "${zone}"
-}
-
-# Remove the flow manifests and audit files the experiments generate, and then
-# the directories that held them.
-#
-# Deliberately conservative, because this runs as root. The prefix is refused
-# unless it is a non-empty path under /tmp. Each candidate must be a directory,
-# must be owned by uid 0, and must not be a symlink. Only the generated file
-# extensions are removed, and the directory itself goes with rmdir rather than
-# rm -r, so anything unexpected inside blocks removal loudly instead of being
-# destroyed silently.
-remove_generated_work() {
-    local candidate leftover removed=0
-
-    if [[ -z ${WORK_PREFIX} || ${WORK_PREFIX} != /tmp/?* ]]; then
-        echo "Refusing to clean generated work: unsafe prefix '${WORK_PREFIX}'." >&2
-        return 1
-    fi
-
-    for candidate in "${WORK_PREFIX}"*; do
-        [[ -e ${candidate} ]] || continue
-        if [[ -L ${candidate} || ! -d ${candidate} ]]; then
-            echo "Skipping ${candidate}: not a plain directory." >&2
-            continue
-        fi
-        if [[ $(stat -c %u -- "${candidate}") != 0 ]]; then
-            echo "Skipping ${candidate}: not owned by root." >&2
-            continue
-        fi
-        find "${candidate}" -maxdepth 1 -type f \
-            \( -name '*.flows' -o -name '*.manifest.json' -o -name '*.txt' \
-            -o -name '*.py' -o -name '*.pcap' -o -name '*.json' \) \
-            -delete
-        if ! rmdir -- "${candidate}" 2>/dev/null; then
-            leftover=$(ls -A -- "${candidate}" | tr '\n' ' ')
-            echo "Left ${candidate} in place; unexpected contents: ${leftover}" >&2
-            continue
-        fi
-        removed=$((removed + 1))
-    done
-
-    echo "Removed ${removed} generated work directory or directories under ${WORK_PREFIX}."
 }
 
 down() {
@@ -339,9 +272,8 @@ down() {
         "${UNDERLAY_HOST_PORT}" "${UNDERLAY_NS_PORT}"; do
         delete_link_if_present "${name}"
     done
-    remove_generated_work
     assert_clean
-    echo "Lab 22 topology, bridge-owned groups and TLV mappings, reserved-zone entries, and generated work directories are absent."
+    echo "Lab 22 topology, bridge-owned groups and TLV mappings, and reserved-zone entries are absent."
 }
 
 status() {

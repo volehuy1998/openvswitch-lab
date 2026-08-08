@@ -108,6 +108,9 @@ baseline() {
 remove_lab_objects() {
     local name
 
+    if bridge_exists "${BRIDGE}"; then
+        ovs-vsctl clear Bridge "${BRIDGE}" flow_tables
+    fi
     ovs-vsctl --if-exists del-br "${BRIDGE2}"
     ovs-vsctl --if-exists del-br "${BRIDGE}"
     for name in "${NAMESPACES[@]}"; do
@@ -258,13 +261,13 @@ require_root
 require_commands
 
 case "${1:-}" in
-    baseline|preflight) baseline ;;
+    baseline) baseline ;;
     up) up ;;
     verify) verify_topology ;;
     down) down ;;
     status) status ;;
     *)
-        echo "Usage: $0 {baseline|preflight|up|verify|down|status}" >&2
+        echo "Usage: $0 {baseline|up|verify|down|status}" >&2
         exit 1
         ;;
 esac
