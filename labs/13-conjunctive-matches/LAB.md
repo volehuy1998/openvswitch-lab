@@ -369,7 +369,7 @@ Fewer rules means smaller subtables in the classifier. Smaller subtables make pe
 
 ## Act 7: The Soft Match Connection to the Classifier Source
 
-In Lab 12, `classifier_lookup__()` in [`classifier.c:938`](file:///root/ovs/lib/classifier.c#L938) tracked two kinds of matches using the variables `hard` and `soft`. Conjunctive rules are the exact reason those two categories exist.
+In Lab 12, `classifier_lookup__()` in `lib/classifier.c` tracked two kinds of matches using the variables `hard` and `soft`. Conjunctive rules are the exact reason those two categories exist.
 
 When the classifier visits a subtable and finds a rule whose action is `conjunction(id, k/n)`, it does not have a forwarding decision yet. That clause is a soft match: one required condition is met, but all conditions must be met before any action can be taken. The classifier stores this in the `soft` array and continues searching.
 

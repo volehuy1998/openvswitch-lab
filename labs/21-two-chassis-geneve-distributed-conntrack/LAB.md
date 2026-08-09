@@ -6,7 +6,9 @@ By the end you will have two physical machines, each carrying one tenant virtual
 
 This lab also folds in and replaces an earlier design document that walked five OVN Security Group scenarios on paper. Everything that document asserted with illustrative numbers, this lab now shows with captured numbers from real hosts.
 
-Everything below is a live capture taken on two machines running Open vSwitch 2.17.9 built from source. Source citations point into the OVS tree checked out at tag v2.17.9, with paths given relative to the tree, for example `lib/netdev-vport.c:58`.
+Everything below is a live capture taken on two machines running Open vSwitch 2.17.9 built from source.
+
+Source citations point into the OVS source tree checked out at tag `v2.17.9`, at `/home/engineer/ovs`. Each one names the function, structure, macro, or schema column it refers to, followed by the file that holds it, so you can find it with `grep -n` regardless of which version you have checked out.
 
 ---
 
@@ -386,7 +388,7 @@ Read one frame carefully, because it is the whole point of the experiment. The o
 
 The outer frame is 134 bytes where the inner packet is 84, a 50 byte encapsulation overhead: 14 bytes of outer Ethernet are not counted in the IP length, so the 50 bytes are 20 bytes of outer IP, 8 of UDP, 8 of the Geneve base header, and the 14 byte inner Ethernet header that Geneve carries because it is an Ethernet in IP tunnel. This overhead is why tunneled networks need a larger underlay MTU or a smaller overlay MTU; it is the same tax GRE and VXLAN charge.
 
-The Geneve default port 6081 is not arbitrary. It is defined in the OVS source at `lib/netdev-vport.c:58`:
+The Geneve default port 6081 is not arbitrary. It is defined by the `GENEVE_DST_PORT` macro in `lib/netdev-vport.c`:
 
 ```c
 #define GENEVE_DST_PORT 6081
@@ -759,7 +761,7 @@ ufid:8a0da6b2-f42c-4bca-9fa7-1770da730fdb, recirc_id(0x1b),dp_hash(0/0),skb_prio
 
 Chassis B is the same story reflected. Its first two flows match on `tunnel(...src=10.99.99.250...),in_port(genev_sys_6081)`, the decapsulated request from Chassis A. The second, at `recirc_id(0x1a)` with `ct_state(0x21/0x23)`, commits the new connection in zone 2001 and outputs to `b-br`, delivering the request to VM-B. The last flow, at `recirc_id(0x1b)`, is VM-B's reply on its way out: it matches the local port `b-br` and its action is `set(tunnel(tun_id=0x2a,dst=10.99.99.250,...)),genev_sys_6081`, encapsulating the reply back toward Chassis A. Each host both pushes and pops the tunnel, once per direction.
 
-The encapsulation is composed in the OVS source in `ofproto/ofproto-dpif-xlate.c`. A word on one branch condition first: OVS has two ways to build a tunnel header. Native tunneling builds the outer header entirely in the userspace or userspace-datapath code, while the kernel datapath used in this lab hands the tunnel metadata to a kernel Geneve device, which builds the header itself. This lab runs on the kernel datapath, so native tunneling is off and the kernel-tunnel branch is taken. In that branch, at `ofproto/ofproto-dpif-xlate.c:4388`, the translator reports "output to kernel tunnel" and calls `commit_odp_tunnel_action` at `ofproto/ofproto-dpif-xlate.c:4390`:
+The encapsulation is composed by `compose_output_action__()` in `ofproto/ofproto-dpif-xlate.c`. A word on one branch condition first: OVS has two ways to build a tunnel header. Native tunneling builds the outer header entirely in the userspace or userspace-datapath code, while the kernel datapath used in this lab hands the tunnel metadata to a kernel Geneve device, which builds the header itself. This lab runs on the kernel datapath, so native tunneling is off and the kernel-tunnel branch is taken. In that branch, `compose_output_action__()` reports "output to kernel tunnel" through its `xlate_report()` call, then hands off to `commit_odp_tunnel_action()`:
 
 ```c
             xlate_report(ctx, OFT_DETAIL, "output to kernel tunnel");
@@ -768,7 +770,7 @@ The encapsulation is composed in the OVS source in `ofproto/ofproto-dpif-xlate.c
                                      ctx->odp_actions, tnl_type);
 ```
 
-That call is what emits the `set(tunnel(...))` datapath action you see in the megaflow. The tunnel key itself is encoded into the action as the identifier attribute `OVS_TUNNEL_KEY_ATTR_ID`, in `lib/odp-util.c:3169`:
+That call is what emits the `set(tunnel(...))` datapath action you see in the megaflow. The tunnel key itself is written into the action as the identifier attribute `OVS_TUNNEL_KEY_ATTR_ID` by a statement inside `tun_key_to_attr()` in `lib/odp-util.c`:
 
 ```c
         nl_msg_put_be64(a, OVS_TUNNEL_KEY_ATTR_ID, tun_key->tun_id);

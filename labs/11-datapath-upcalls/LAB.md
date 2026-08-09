@@ -4,6 +4,8 @@
 
 Master the inner workings of the Open vSwitch data plane and control plane interaction. Understand the lifecycle of a packet crossing OVS, from the initial kernel cache miss (upcall) to exact-match and wildcarded cache installations (megaflows). Learn how OVS monitors, validates, and evicts datapath flows using handler and revalidator threads, and master low-level debugging and telemetry tools.
 
+Source citations point into the OVS source tree checked out at tag `v2.17.9`, at `/home/engineer/ovs`. Each one names the function, structure, macro, or schema column it refers to, followed by the file that holds it, so you can find it with `grep -n` regardless of which version you have checked out.
+
 ---
 
 ## Coming from Cisco: The Mental-Model Bridge
@@ -444,10 +446,10 @@ if (duration > 2000) {
 flow_limit = MIN(ofproto_flow_limit, MAX(flow_limit, 1000));
 ```
 
-This logic lives in `ofproto/ofproto-dpif-upcall.c:1029-1039`, with the clamp on the final line at `ofproto/ofproto-dpif-upcall.c:1039`. Two effects act on our value of `2`. First, the clamp `MIN(ofproto_flow_limit, MAX(flow_limit, 1000))` forces the result to be at least 1000, so the datapath flow limit can never actually be held below 1000 by this controller. Second, because each dump completed in under one millisecond (`dump duration : 1ms`, well under the 1000ms threshold) and the system could clearly hold more flows, the `flow_limit += 1000` branch fired on successive dump cycles. The value climbs `2`, then `1002` after the first cycle (2 plus 1000), then `2002` after the second cycle (1002 plus 1000), at which point the `flow_limit < n_flows * 1000 / duration` condition no longer holds and it settles. The displayed `(limit 2002)` is the controller's own adjusted value, not the `2` we asked for.
+This logic lives in the leader-thread branch of `udpif_revalidator()` in `ofproto/ofproto-dpif-upcall.c`, whose final statement applies the clamp `flow_limit = MIN(ofproto_flow_limit, MAX(flow_limit, 1000));`. Two effects act on our value of `2`. First, that clamp forces the result to be at least 1000, so the datapath flow limit can never actually be held below 1000 by this controller. Second, because each dump completed in under one millisecond (`dump duration : 1ms`, well under the 1000ms threshold) and the system could clearly hold more flows, the `flow_limit += 1000` branch fired on successive dump cycles. The value climbs `2`, then `1002` after the first cycle (2 plus 1000), then `2002` after the second cycle (1002 plus 1000), at which point the `flow_limit < n_flows * 1000 / duration` condition no longer holds and it settles. The displayed `(limit 2002)` is the controller's own adjusted value, not the `2` we asked for.
 
 #### What eviction actually does:
-When the number of datapath flows climbs above the current `flow_limit`, OVS does not evict per port and it does not protect any port from starvation. The mechanism is global and based on idle time. The relevant code is in the revalidator dump loop at `ofproto/ofproto-dpif-upcall.c:2746-2767`:
+When the number of datapath flows climbs above the current `flow_limit`, OVS does not evict per port and it does not protect any port from starvation. The mechanism is global and based on idle time. The relevant code is in the per-batch dump loop of `revalidate()` in `ofproto/ofproto-dpif-upcall.c`:
 
 ```
 n_dp_flows = udpif_get_n_flows(udpif);
@@ -461,7 +463,7 @@ if (OVS_UNLIKELY(n_dp_flows > kill_all_limit)) {
 max_idle = n_dp_flows > flow_limit ? 100 : ofproto_max_idle;
 ```
 
-When `n_dp_flows` exceeds `flow_limit`, the idle timeout `max_idle` is shortened from `ofproto_max_idle` (10 seconds by default) down to 100 milliseconds, so idle flows are reaped far more aggressively and more packets fall back to upcalls. If the flow count climbs above twice the limit (`flow_limit * 2`), the `kill_them_all` flag is set and the revalidator deletes every datapath flow as an emergency measure, regardless of which port produced it. The decision to delete a flow is then made purely on idle time at `ofproto/ofproto-dpif-upcall.c:2836` (`used < now - max_idle`), never on the flow's source port. There is no per-port flow accounting anywhere in the `udpif` structure, and consequently no per-port fairness: a single busy host that installs many flows can push the global count up and shorten everyone's idle timeout. The protection OVS offers is keeping total CPU bounded, not fairness between ports.
+When `n_dp_flows` exceeds `flow_limit`, the idle timeout `max_idle` is shortened from `ofproto_max_idle` (10 seconds by default) down to 100 milliseconds, so idle flows are reaped far more aggressively and more packets fall back to upcalls. If the flow count climbs above twice the limit (`flow_limit * 2`), the `kill_them_all` flag is set and the revalidator deletes every datapath flow as an emergency measure, regardless of which port produced it. The decision to delete a flow is then made purely on idle time in the same function's per-key loop, testing `kill_them_all || (used && used < now - max_idle)`, never on the flow's source port. There is no per-port flow accounting anywhere in the `udpif` structure, and consequently no per-port fairness: a single busy host that installs many flows can push the global count up and shorten everyone's idle timeout. The protection OVS offers is keeping total CPU bounded, not fairness between ports.
 
 We restore the default flow limit:
 
@@ -545,21 +547,21 @@ The output of `ovs-dpctl show` contains a `caches` section that reads:
     masks-cache: size:256
 ```
 
-This `masks-cache` is the kernel datapath's per-CPU mask hint cache. It is a small per-CPU array of 256 entries, sized by the `MC_HASH_ENTRIES` macro defined at `datapath/flow_table.c:54-55` (it is `1u << MC_HASH_SHIFT`, with `MC_HASH_SHIFT` set to 8, giving 256). The cache stores the index of the mask that last matched a packet with a given skb hash. When the next packet with the same hash arrives, the kernel tries that mask index first, avoiding a full linear scan of every installed mask. The lookup that consults this cache is `ovs_flow_tbl_lookup_stats()` at `datapath/flow_table.c:667-698`. If the hint is wrong, the kernel falls back to a full scan and updates the hint. This structure exists entirely inside `openvswitch.ko` and has nothing to do with the EMC, SMC, or dpcls layers, which are userspace datapath constructs.
+This `masks-cache` is the kernel datapath's per-CPU mask hint cache. It is a small per-CPU array of 256 entries, sized by the `MC_HASH_ENTRIES` macro in `datapath/flow_table.c` (it is defined as `1u << MC_HASH_SHIFT`, with the preceding `MC_HASH_SHIFT` macro set to 8, giving 256). The cache stores the index of the mask that last matched a packet with a given skb hash. When the next packet with the same hash arrives, the kernel tries that mask index first, avoiding a full linear scan of every installed mask. The lookup that consults this cache is the function `ovs_flow_tbl_lookup_stats()` in `datapath/flow_table.c`. If the hint is wrong, the kernel falls back to a full scan and updates the hint. This structure exists entirely inside `openvswitch.ko` and has nothing to do with the EMC, SMC, or dpcls layers, which are userspace datapath constructs.
 
 ---
 
 ## Source Tour
 
-| Source File | Lines | What it teaches |
-|:---|:---|:---|
-| [`/home/engineer/ovs_lab/ovs/Documentation/topics/datapath.rst`](file:///home/engineer/ovs_lab/ovs/Documentation/topics/datapath.rst#L1) | - | Details the datapath model, flow key matches, and userspace Netlink communication protocols. |
-| [`/home/engineer/ovs_lab/ovs/datapath/datapath.c`](file:///home/engineer/ovs_lab/ovs/datapath/datapath.c#L283) | 283 | Kernel datapath entry point. `ovs_dp_upcall()` sends a packet from the kernel up to userspace when no kernel flow matches. |
-| [`/home/engineer/ovs_lab/ovs/datapath/flow.c`](file:///home/engineer/ovs_lab/ovs/datapath/flow.c#L1) | - | Kernel flow key extractor (`ovs_flow_key_extract`) parsing packet headers into the datapath flow match fields you see in `ovs-dpctl dump-flows`. |
-| [`/home/engineer/ovs_lab/ovs/datapath/flow_table.c`](file:///home/engineer/ovs_lab/ovs/datapath/flow_table.c#L54-L55) | 54-55, 667-698 | Defines `MC_HASH_ENTRIES` (256) for the per-CPU `mask_cache` hint structure that `ovs-dpctl show` reports as `masks-cache`, and the lookup `ovs_flow_tbl_lookup_stats()` that consults it. |
-| [`/home/engineer/ovs_lab/ovs/ofproto/ofproto-dpif-upcall.c`](file:///home/engineer/ovs_lab/ovs/ofproto/ofproto-dpif-upcall.c#L1) | 1029-1039, 2746-2767 | Handler and revalidator thread loops. The dynamic flow-limit controller (1029-1039) and the global idle-time eviction logic (2746-2767) studied in Act 4. |
-| [`/home/engineer/ovs_lab/ovs/ofproto/ofproto-dpif-upcall.c`](file:///home/engineer/ovs_lab/ovs/ofproto/ofproto-dpif-upcall.c#L429-L439) | 429-439 | Registers the `upcall/*` unixctl commands used in this lab: `upcall/show`, `upcall/disable-megaflows`, `upcall/enable-megaflows`, `upcall/disable-ufid`, `upcall/enable-ufid`, and `upcall/set-flow-limit`. |
-| [`/home/engineer/ovs_lab/ovs/ofproto/ofproto-dpif.c`](file:///home/engineer/ovs_lab/ovs/ofproto/ofproto-dpif.c#L6593) | 6593, 6597 | Registers the `dpif/*` unixctl commands used in this lab: `dpif/show` (6593) and `dpif/dump-flows` (6597). |
+| Source File | What it teaches |
+|:---|:---|
+| `Documentation/topics/datapath.rst` | The "Open vSwitch Datapath Development Guide" document. Details the datapath model, flow key matches, and userspace Netlink communication protocols. |
+| `datapath/datapath.c` | Kernel datapath entry point, where the function `ovs_dp_upcall()` sends a packet from the kernel up to userspace when no kernel flow matches. |
+| `datapath/flow.c` | Kernel flow key extractor, whose function `ovs_flow_key_extract()` parses packet headers into the datapath flow match fields you see in `ovs-dpctl dump-flows`. |
+| `datapath/flow_table.c` | Defines the `MC_HASH_ENTRIES` macro (256) for the per-CPU `mask_cache` hint structure that `ovs-dpctl show` reports as `masks-cache`, and the function `ovs_flow_tbl_lookup_stats()` that consults it. |
+| `ofproto/ofproto-dpif-upcall.c` | Handler and revalidator thread loops, where the function `udpif_revalidator()` runs the dynamic flow-limit controller and the function `revalidate()` runs the global idle-time eviction logic, both studied in Act 4. |
+| `ofproto/ofproto-dpif-upcall.c` | Its function `udpif_init()` registers the `upcall/*` unixctl commands used in this lab: `upcall/show`, `upcall/disable-megaflows`, `upcall/enable-megaflows`, `upcall/disable-ufid`, `upcall/enable-ufid`, and `upcall/set-flow-limit`. |
+| `ofproto/ofproto-dpif.c` | The function `ofproto_unixctl_init()` registers the `dpif/*` unixctl commands used in this lab: `dpif/show` (handled by `ofproto_unixctl_dpif_show()`) and `dpif/dump-flows` (handled by `ofproto_unixctl_dpif_dump_flows()`). |
 
 ---
 

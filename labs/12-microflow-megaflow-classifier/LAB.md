@@ -37,6 +37,8 @@ Packet arrives
 
 The EMC and SMC are acceleration layers. The DPCLS is the only layer that provides correctness: it is always present and always has the final say before an upcall is triggered.
 
+Source citations point into the OVS source tree checked out at tag `v2.17.9`, at `/home/engineer/ovs`. Each one names the function, structure, macro, or schema column it refers to, followed by the file that holds it, so you can find it with `grep -n` regardless of which version you have checked out.
+
 ### Mental-model bridge
 
 | OVS Layer | Cisco analogy | Lookup cost | What it stores |
@@ -274,7 +276,7 @@ Datapath actions: 3
 
 The DNS packet goes to port 2, not port 3, even though the `tp_dst=53` rule is technically more specific. This proves that match specificity has no automatic effect on rule selection. Priority is purely the number you assign.
 
-The OVS classifier in `classifier_lookup__()` (`lib/classifier.c:938`) organizes rules into subtables sorted by descending priority. It visits the highest-priority subtable first. When it finds a match at priority 200, it raises its lower bound to 201. The loop condition at line 969 then prevents the loop from entering any subtable whose maximum priority is below 201, so the `tp_dst=53` subtable (priority 100) is never searched. `ofproto/trace` confirms this: only one rule appears in the bridge output. The `tp_dst=53` rule is not listed because it was never reached.
+The OVS classifier function `classifier_lookup__()` in `lib/classifier.c` organizes rules into subtables sorted by descending priority. It visits the highest-priority subtable first. When it finds a match at priority 200, it raises its lower bound to 201. Its `PVECTOR_FOR_EACH_PRIORITY` loop then stops iterating once no remaining subtable's maximum priority can beat that bound, so the `tp_dst=53` subtable (priority 100) is never searched. `ofproto/trace` confirms this: only one rule appears in the bridge output. The `tp_dst=53` rule is not listed because it was never reached.
 
 Now restore the original priorities for the rest of this act:
 
@@ -442,7 +444,7 @@ The next section examines the two tiers that sit in front of the DPCLS and accel
 
 The introduction named the three caching tiers. This section examines each layer in depth: what data structure it uses, what it stores, the engineering tradeoffs behind its design, and when to tune it. The experiments in Act 3 use the PMD statistics commands to observe these layers directly.
 
-When OVS runs with a userspace PMD, every incoming packet is processed inside `dp_netdev_input__()` in `lib/dpif-netdev.c`. That function tries up to three successive lookups before concluding that a packet requires an upcall. The three layers are defined together in `lib/dpif-netdev-private-dfc.h` under the collective name Datapath Flow Cache (DFC).
+When OVS runs with a userspace PMD, every incoming packet is processed inside `dp_netdev_input__()` in `lib/dpif-netdev.c`. That function tries up to three successive lookups before concluding that a packet requires an upcall. The first two layers are grouped together by `struct dfc_cache` in `lib/dpif-netdev-private-dfc.h`, under the collective name Datapath Flow Cache (DFC).
 
 No single data structure can simultaneously be fast, memory-efficient, and general enough to handle any wildcard pattern. Each layer represents an engineering tradeoff between speed and generality.
 
@@ -450,7 +452,7 @@ No single data structure can simultaneously be fast, memory-efficient, and gener
 
 The EMC stores the full miniflow key of a recently seen packet together with a pointer to the matching rule. When a new packet arrives, OVS computes the packet's 32-bit hash, derives two 13-bit slot indices from it (`EM_FLOW_HASH_SEGS` is 2 and `EM_FLOW_HASH_SHIFT` is 13), and checks those two slots in the EMC array. If either slot contains a miniflow that matches the packet exactly, the lookup is done.
 
-The source comment in `lib/dpif-netdev-private-dfc.h`:
+The block comment above the `EM_FLOW_HASH_SHIFT` macro in `lib/dpif-netdev-private-dfc.h` describes exactly this scheme:
 
 ```c
 /* Exact match cache for frequently used flows
@@ -468,7 +470,7 @@ The source comment in `lib/dpif-netdev-private-dfc.h`:
  */
 ```
 
-The lookup code appears at `lib/dpif-netdev.c:8235`:
+The lookup code appears inside `dfc_processing()` in `lib/dpif-netdev.c`:
 
 ```c
 /* If EMC is disabled skip emc_lookup */
@@ -487,18 +489,18 @@ With `EM_FLOW_HASH_ENTRIES` equal to 8192 and two segments, each PMD thread can 
 
 **Cost**: each entry stores a full miniflow key, so memory consumption per entry is considerably higher than the SMC. To prevent the EMC from filling with one-off flows that are never repeated, OVS uses probabilistic insertion: by default, only 1 packet in 100 is eligible for insertion (`DEFAULT_EM_FLOW_INSERT_INV_PROB` is 100, defined in `lib/dpif-netdev-private-dfc.h`). Flows that recur frequently will eventually be inserted; rare single-occurrence flows do not crowd out the slots.
 
-**When to tune**: lower `other_config:emc-insert-inv-prob` toward 1 (every packet eligible) to improve EMC hit rate at the cost of more churn. Increase `EM_FLOW_HASH_SHIFT` in `lib/dpif-netdev.c` to double the table size, at the cost of doubling memory per PMD thread. The EMC is on by default.
+**When to tune**: lower `other_config:emc-insert-inv-prob` toward 1 (every packet eligible) to improve EMC hit rate at the cost of more churn. Increase the `EM_FLOW_HASH_SHIFT` macro in `lib/dpif-netdev-private-dfc.h` to double the table size, at the cost of doubling memory per PMD thread. The EMC is on by default.
 
 ### Layer 2: The Signature Match Cache (SMC)
 
-When a packet misses the EMC, it is passed to `smc_lookup_batch()` at `lib/dpif-netdev.c:8278`:
+When a packet misses the EMC, `dfc_processing()` in `lib/dpif-netdev.c` passes it to `smc_lookup_batch()`:
 
 ```c
 /* Packets miss EMC will do a batch lookup in SMC if enabled */
 smc_lookup_batch(pmd, keys, missed_keys, packets_, n_missed, flow_map, index_map);
 ```
 
-Instead of storing a full miniflow key, the SMC stores a 16-bit hash signature and a 16-bit index into the flow table. Each entry occupies exactly 32 bits. The SMC is organized as a set-associative hash table with 262144 buckets and 4 entries per bucket, giving 1048576 possible entry slots. From `lib/dpif-netdev-private-dfc.h`:
+Instead of storing a full miniflow key, the SMC stores a 16-bit hash signature and a 16-bit index into the flow table. Each entry occupies exactly 32 bits. The SMC is organized as a set-associative hash table with 262144 buckets and 4 entries per bucket, giving 1048576 possible entry slots. The block comment above `struct smc_cache` in `lib/dpif-netdev-private-dfc.h` states this directly:
 
 ```c
 /* Signature match cache (SMC)
@@ -527,7 +529,7 @@ ovs-vsctl set Open_vSwitch . other_config:smc-enable=true
 
 Any packet that misses both the EMC and the SMC is passed to `fast_path_processing()`, which calls `dpcls_lookup()`. If the DPCLS also finds no match, the packet is sent as an upcall to `ovs-vswitchd`.
 
-The DPCLS organizes flows into subtables. Every flow within a given subtable shares the same wildcard mask: they match on exactly the same set of packet header fields. From `lib/dpif-netdev-private-dpcls.h`:
+The DPCLS organizes flows into subtables. Every flow within a given subtable shares the same wildcard mask: they match on exactly the same set of packet header fields. `struct dpcls_subtable` in `lib/dpif-netdev-private-dpcls.h` defines what each subtable holds:
 
 ```c
 /* A set of rules that all have the same fields wildcarded. */
@@ -572,7 +574,7 @@ The prose above describes the cascade in general terms. This section states the 
 
 **EMC hit: all four conditions must hold**
 
-1. The EMC is not disabled. The EMC is disabled when `emc-insert-inv-prob` is set to zero. When disabled, the `emc_lookup()` call at `lib/dpif-netdev.c:8235` is skipped and no entry is ever found there.
+1. The EMC is not disabled. The EMC is disabled when `emc-insert-inv-prob` is set to zero. When disabled, the `emc_lookup()` call inside `dfc_processing()` in `lib/dpif-netdev.c` is skipped and no entry is ever found there.
 
 2. A prior packet for this exact miniflow key triggered an upcall. The upcall installed a DPCLS megaflow and made that flow a candidate for EMC insertion. Without a prior upcall, the cache has nothing to insert.
 
@@ -584,7 +586,7 @@ Note: the miniflow key stored in the EMC contains every header field OVS extract
 
 **SMC hit: all four conditions must hold**
 
-1. The SMC is enabled. The SMC is disabled by default. When disabled, the `smc_lookup_batch()` call at `lib/dpif-netdev.c:8278` produces no hits.
+1. The SMC is enabled. The SMC is disabled by default. When disabled, the `smc_lookup_batch()` call inside `dfc_processing()` in `lib/dpif-netdev.c` produces no hits.
 
 2. A prior upcall already installed a DPCLS megaflow for this flow. The SMC is populated as a side effect of DPCLS flow installation. There is no mechanism to pre-populate the SMC before the DPCLS is populated.
 
@@ -1263,32 +1265,32 @@ megaflows enabled
 
 ## Source Tour
 
-These source locations support the claims made in this lab. All paths are relative to `/home/engineer/ovs_lab/ovs` at tag `v2.17.9`. Verify line numbers before citing them, as surrounding code may shift between builds.
+These source locations support the claims made in this lab. All paths are relative to the OVS source tree checked out at tag `v2.17.9`, at `/home/engineer/ovs`.
 
 ### Schema definitions
 
-- `vswitchd/vswitch.xml:534-545`: defines the `smc-enable` column under `other_config`.
-- `vswitchd/vswitch.xml:634-649`: defines the `emc-insert-inv-prob` column.
+- The `smc-enable` key of the `other_config` column, in `vswitchd/vswitch.xml`.
+- The `emc-insert-inv-prob` key of the `other_config` column, also in `vswitchd/vswitch.xml`.
 
 ### Cache implementations
 
-- `lib/dpif-netdev-private-dfc.h:67-79`: defines the sizes and masks for the caching layers. `EM_FLOW_HASH_SHIFT` is 13, yielding 8192 entries in the EMC. `SMC_ENTRIES` is 2^20 = 1048576 entries, using 4 entries per bucket.
-- `lib/dpif-netdev-private-dfc.h:150-166`: implements `emc_lookup()`. It computes the direct hash slots and performs an exact miniflow comparison using `emc_flow_key_equal_mf()`.
+- The `EM_FLOW_HASH_SHIFT`, `EM_FLOW_HASH_ENTRIES`, `SMC_ENTRIES`, and `SMC_ENTRY_PER_BUCKET` macros in `lib/dpif-netdev-private-dfc.h` define the sizes and masks for the caching layers. `EM_FLOW_HASH_SHIFT` is 13, yielding 8192 entries in the EMC. `SMC_ENTRIES` is 2^20 = 1048576 entries, using 4 entries per bucket.
+- `emc_lookup()` in `lib/dpif-netdev-private-dfc.h` computes the direct hash slots and performs an exact miniflow comparison using `emc_flow_key_equal_mf()`.
 
 ### Pipeline flow
 
-- `lib/dpif-netdev.c:8227-8262`: DFC processing. If EMC is enabled, it searches the EMC. Packets that miss are added to a batch for SMC lookup.
-- `lib/dpif-netdev.c:7970-8039`: implements `smc_lookup_batch()`. It prefetches cache buckets and performs set-associative signature matching. Packets hitting the SMC are probabilistically inserted back into the EMC.
-- `lib/dpif-netdev.c:8365-8400`: implements `fast_path_processing()`. Packets that missed both caching tiers are searched in the DPCLS using `dpcls_lookup`.
+- `dfc_processing()` in `lib/dpif-netdev.c`. If EMC is enabled, it searches the EMC. Packets that miss are added to a batch for SMC lookup.
+- `smc_lookup_batch()` in `lib/dpif-netdev.c`. It prefetches cache buckets and performs set-associative signature matching. Packets hitting the SMC are probabilistically inserted back into the EMC.
+- `fast_path_processing()` in `lib/dpif-netdev.c`. Packets that missed both caching tiers are searched in the DPCLS using `dpcls_lookup`.
 
 ### OpenFlow classifier
 
-- `lib/classifier.c:938`: `classifier_lookup__()`. Organizes rules into subtables sorted by descending priority and visits the highest-priority subtable first.
-- `lib/classifier.c:969`: the `PVECTOR_FOR_EACH_PRIORITY` loop condition that stops searching subtables once the best match priority is established.
+- `classifier_lookup__()` in `lib/classifier.c`. Organizes rules into subtables sorted by descending priority and visits the highest-priority subtable first.
+- The `PVECTOR_FOR_EACH_PRIORITY` loop inside `classifier_lookup__()` in `lib/classifier.c`, which stops searching subtables once the best match priority is established.
 
 ### DPCLS subtable selection
 
-- `lib/dpif-netdev-lookup.c`: `dpcls_subtable_get_best_impl()`. Probes registered implementations in priority order to assign the lookup function for each new subtable.
+- `dpcls_subtable_get_best_impl()` in `lib/dpif-netdev-lookup.c`. Probes registered implementations in priority order to assign the lookup function for each new subtable.
 
 ---
 

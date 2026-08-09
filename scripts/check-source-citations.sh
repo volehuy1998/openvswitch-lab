@@ -259,8 +259,13 @@ def check_file(path):
             rel = match.group('path')
 
             # A path that resolves inside this repository is a curriculum
-            # cross-reference, not a claim about the OVS source.
+            # cross-reference, not a claim about the OVS source. Try it
+            # relative to the repo root, then relative to the citing file's
+            # own directory, so a lab's sibling lab.sh is recognized without
+            # forcing every cross-reference to be repo-root-relative.
             if os.path.exists(os.path.join(repo_root, rel)):
+                continue
+            if os.path.exists(os.path.join(os.path.dirname(path), rel)):
                 continue
 
             if rel.startswith('/'):

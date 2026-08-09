@@ -72,6 +72,11 @@ topology is the OVS analogue of "two access switches connected by a fiber trunk 
 them"  -  the closest analogy a Cisco-trained engineer can recognize. The trunk wire is the
 FIRST place in the curriculum where 802.1Q tags are visible to `tcpdump`.
 
+Source citations point into the OVS source tree checked out at tag `v2.17.9`, at
+`/home/engineer/ovs`. Each one names the function, structure, macro, or schema column it
+refers to, followed by the file that holds it, so you can find it with `grep -n` regardless
+of which version you have checked out.
+
 ---
 
 ## Act 1  -  Build
@@ -268,9 +273,10 @@ pipe 3
 
 -> note: 100% packet loss; the literal phrase `Destination Host Unreachable` appears 3
   times (one per echo attempt). The drop happens at OVS  -  the frame reaches the bridge,
-  the cross-VLAN ARP for `10.0.20.1` is contained inside VLAN 10 by `xbundle_includes_vlan()`
-  PORT_VLAN_ACCESS at `xlate.c:2115-2116`, h3's bundle is on VLAN 20, so the ARP is never
-  delivered to h3 and h1 never learns h3's MAC.
+  the cross-VLAN ARP for `10.0.20.1` is contained inside VLAN 10 by the `PORT_VLAN_ACCESS`
+  case of `xbundle_includes_vlan()` in `ofproto/ofproto-dpif-xlate.c` (which requires the
+  candidate bundle's VLAN to equal the frame's VID), h3's bundle is on VLAN 20, so the ARP
+  is never delivered to h3 and h1 never learns h3's MAC.
 
 - **Pillar 2**  -  `tcpdump -e` on h3-eth0 must be silent for h1's MAC during the same
   ping window. Documented inline in the `lab.sh verify` block below.
@@ -477,7 +483,8 @@ listening on trunk-a, link-type EN10MB (Ethernet), snapshot length 262144 bytes
   trunk multiplexing made visible. Reading top-to-bottom: a V20 ARP request, a V10 ARP
   request, a V20 ARP reply, then V20 ICMP request/reply followed by V10 ARP reply, then
   V10 ICMP request/reply. Two independent VLANs share one cable; the receiving bridge
-  sorts them out by tag (`xvlan_input_translate()` PORT_VLAN_TRUNK at xlate.c:2463-2465)
+  sorts them out by tag (the `PORT_VLAN_TRUNK` case of `xvlan_input_translate()` in
+  `ofproto/ofproto-dpif-xlate.c` copies the wire's tag straight into internal context)
   and routes each tag's frames to the matching access bundle. **THIS is what a trunk
   actually does  -  multiplex multiple VLANs over one wire, demultiplex on the far side.**
 
@@ -491,27 +498,27 @@ in §12):
 
 - When h1 sends a frame on `h1-eth0`, the frame arrives at the bridge-side veth peer `h1`
   with no VLAN tag (untagged on the access wire  -  proven by D5 above).
-- Inside `ovs-vswitchd`, `xlate_normal()` (`ofproto/ofproto-dpif-xlate.c:3083`  -  Phase 2
+- Inside `ovs-vswitchd`, `xlate_normal()` in `ofproto/ofproto-dpif-xlate.c` (Phase 2
   carry-forward, re-pinned to v2.17.9) is the entry point. It calls
-  `xvlan_input_translate()` which for h1's `PORT_VLAN_ACCESS` mode (lines 2455-2461)
-  stamps `tag=10` onto the frame's INTERNAL VLAN context.
-- For egress to `trunk-a`, `xvlan_output_translate()` PORT_VLAN_TRUNK branch
-  (`ofproto-dpif-xlate.c:2503-2506`) executes `xvlan_copy(out_xvlan, xvlan)`  -  preserves
-  the internal context onto the wire. **This is the function whose behavior makes 802.1Q
-  tags visible to `tcpdump -e` on `trunk-a`** (proved by D1).
-- When the V10 frame arrives at `trunk-b` on `br-lab2`, `xvlan_input_translate()`
-  PORT_VLAN_TRUNK branch (`ofproto-dpif-xlate.c:2463-2465`) executes
-  `xvlan_copy(xvlan, in_xvlan)`  -  preserves the wire's tag into internal context (opposite
-  of access-port's stamping; the trunk port TRUSTS the wire).
-- For egress to `h2` (PORT_VLAN_ACCESS tag=10), `xvlan_output_translate()`
-  PORT_VLAN_ACCESS branch (Phase 2 carry-forward at `ofproto-dpif-xlate.c:2499-2501`)
-  executes `memset(out_xvlan, 0, sizeof(*out_xvlan))`  -  zero the egress context = pop_vlan
-  = leave the wire untagged.
-- Each intra-bridge broadcast/flood iteration calls `xbundle_includes_vlan()`
-  (`ofproto-dpif-xlate.c:2115-2116` for access, `2118-2121` for trunk) to decide whether
-  this destination bundle accepts the frame's VLAN. For a trunk bundle, that delegates to
-  `xbundle_trunks_vlan()` (`xlate.c:2098-2103`) which is where the `trunks=[10,20]`
-  allowlist is consulted.
+  `xvlan_input_translate()`, whose `PORT_VLAN_ACCESS` case stamps `tag=10` onto the
+  frame's INTERNAL VLAN context for h1's access mode.
+- For egress to `trunk-a`, the `PORT_VLAN_TRUNK` case of `xvlan_output_translate()`
+  executes `xvlan_copy(out_xvlan, xvlan)`  -  preserves the internal context onto the wire.
+  **This is the function whose behavior makes 802.1Q tags visible to `tcpdump -e` on
+  `trunk-a`** (proved by D1).
+- When the V10 frame arrives at `trunk-b` on `br-lab2`, the `PORT_VLAN_TRUNK` case of
+  `xvlan_input_translate()` executes `xvlan_copy(xvlan, in_xvlan)`  -  preserves the wire's
+  tag into internal context (opposite of access-port's stamping; the trunk port TRUSTS
+  the wire).
+- For egress to `h2` (PORT_VLAN_ACCESS tag=10), the `PORT_VLAN_ACCESS` case of
+  `xvlan_output_translate()` (Phase 2 carry-forward) executes `memset(out_xvlan, 0,
+  sizeof(*out_xvlan))`  -  zero the egress context = pop_vlan = leave the wire untagged.
+- Each intra-bridge broadcast/flood iteration calls `xbundle_includes_vlan()` in
+  `ofproto/ofproto-dpif-xlate.c` (its `PORT_VLAN_ACCESS` case for access bundles, its
+  `PORT_VLAN_TRUNK` case for trunk bundles) to decide whether this destination bundle
+  accepts the frame's VLAN. For a trunk bundle, that delegates to
+  `xbundle_trunks_vlan()`, also in `ofproto/ofproto-dpif-xlate.c`, which is where the
+  `trunks=[10,20]` allowlist is consulted.
 
 **Net result: the wire-level construct is `0x8100 + TCI{PCP/CFI/VID}` on the trunk hop,
 untagged on each access-port wire. The trunk's `vlan_mode=trunk` is "preserve the tag in
@@ -519,8 +526,10 @@ both directions, drop on egress if the frame's VID is not in the allowlist"; the
 port's `vlan_mode=access tag=N` is "stamp on ingress, strip on egress"  -  Phase 2's
 three-function-call story.** Phase 3's full §12 source pointer tour walks all five
 PORT_VLAN_TRUNK branches. The schema-vs-source-vs-runtime triad for the empty-trunks
-trap (B3) lives at `vswitch.xml:1944-1955` (doc) + `bridge.c:1217-1221` (translation) +
-`xlate.c:2098-2103` (the `!bundle->trunks` clause).
+trap (B3) spans the `trunks` column doc in `vswitchd/vswitch.xml` (doc), the VLAN-trunks
+block of `port_configure()` in `vswitchd/bridge.c` (translation), and the
+`!bundle->trunks` clause of `xbundle_trunks_vlan()` in `ofproto/ofproto-dpif-xlate.c`
+(the runtime check).
 
 ---
 
@@ -597,8 +606,9 @@ two-error-paths narrative.
     -> note: `Datapath actions: push_vlan(vid=20,pcp=0),1`  -  output to DP port 1 (`br-lab`
     internal) ONLY. **NO output to `trunk-a`'s DP port** (which would be DP port 3 per
     `dpctl/show.txt` baseline; here it is absent). The drop happens at egress because
-    `xbundle_trunks_vlan(trunk-a, 20)` returns false (20 not in `[10]` bitmap; xlate.c:
-    2098-2103). RESEARCH §4.1 verbatim.
+    `xbundle_trunks_vlan(trunk-a, 20)` returns false (20 not in the `[10]` bitmap, per the
+    bitmap-membership check in `xbundle_trunks_vlan()` in `ofproto/ofproto-dpif-xlate.c`).
+    RESEARCH §4.1 verbatim.
 
   Pair `ovs-vsctl show` with `--columns ... list Port` (RESEARCH F6  -  the show command
   hides `vlan_mode`, the columns command surfaces it):
@@ -743,19 +753,22 @@ two-error-paths narrative.
   third possibility, NOT a synonym for "no entries means none allowed".
 
   **Schema-vs-source-vs-runtime triad pedagogy** (this is the SECOND instance of the
-  Phase 2 F4 triad  -  the first instance was the `tag` + `trunks` WARN at `bridge.c:1250`
-  in Phase 2 break 4):
+  Phase 2 F4 triad  -  the first instance was the `tag` + `trunks` conflict WARN inside
+  `port_configure()` in `vswitchd/bridge.c`, in Phase 2 break 4):
 
-  *The schema documents it.* `vswitchd/vswitch.xml:1944-1955` says verbatim:
+  *The schema documents it.* The `trunks` column doc in `vswitchd/vswitch.xml` says
+  verbatim:
 
   > "For a trunk, native-tagged, or native-untagged port, the 802.1Q VLAN or VLANs that
   > this port trunks; **if it is empty, then the port trunks all VLANs**. Must be empty if
   > this is an access port."
 
-  (Lines 1947-1948 contain the trap-text "if it is empty, then the port trunks all VLANs"
-   -  read it once, then read it again, because it inverts the Cisco mental model.)
+  (That doc's opening paragraph carries the trap-text "if it is empty, then the port
+  trunks all VLANs"  -  read it once, then read it again, because it inverts the Cisco
+  mental model.)
 
-  *The source translates it.* `vswitchd/bridge.c:1217-1221` reads:
+  *The source translates it.* The VLAN-trunks block of `port_configure()` in
+  `vswitchd/bridge.c` reads:
 
   ```c
   /* Get VLAN trunks. */
@@ -768,8 +781,8 @@ two-error-paths narrative.
   When `cfg->n_trunks == 0` (the OVSDB array is empty), `s.trunks` stays at its initial
   `NULL` value. The translation is: *empty array on disk* -> *NULL pointer in runtime*.
 
-  *The runtime check honors it.* `ofproto/ofproto-dpif-xlate.c:2098-2103` reads
-  `xbundle_trunks_vlan()`:
+  *The runtime check honors it.* `xbundle_trunks_vlan()` in
+  `ofproto/ofproto-dpif-xlate.c` reads:
 
   ```c
   static bool
@@ -897,9 +910,10 @@ two-error-paths narrative.
     ```
 
     -> note: `Datapath actions: push_vlan(vid=30,pcp=0),1`  -  DP port 1 (`br-lab` internal)
-    ONLY. NO `trunk-a` DP port. The trunk is excluded by `xbundle_includes_vlan()`
-    PORT_VLAN_TRUNK at xlate.c:2118-2121 + `xbundle_trunks_vlan()` at xlate.c:2098-2103
-    because 30 is not in the `[10, 20]` bitmap. The frame is stamped with VID=30 (because
+    ONLY. NO `trunk-a` DP port. The trunk is excluded by the `PORT_VLAN_TRUNK` case of
+    `xbundle_includes_vlan()`, which delegates to `xbundle_trunks_vlan()` (both in
+    `ofproto/ofproto-dpif-xlate.c`), because 30 is not in the `[10, 20]` bitmap. The frame
+    is stamped with VID=30 (because
     flooding pushes the source-VLAN tag onto each member-bundle's egress copy), but the
     only member bundle that accepts it is the bridge-internal port  -  there is no other
     V30 access port on `br-lab`, and the trunk denies V30 outright. RESEARCH §7.3
@@ -1118,8 +1132,8 @@ field. This §8 follows the corrected narrative per RESEARCH §6, and the falsif
     `vlan_tci=0x100a` as VID=10, PCP=0 (see vlan_tci encoding sidebar below).
   - `>>>> dropping VLAN 10 tagged packet received on port trunk-b configured as VLAN 10
     access port <<<<`  -  **the verbatim drop diagnostic.** The frame VID=10 matches
-    trunk-b's access tag=10, BUT THIS IS IRRELEVANT  -  `input_vid_is_valid()`
-    PORT_VLAN_ACCESS at `ofproto-dpif-xlate.c:2346-2354` rejects ANY tagged ingress on
+    trunk-b's access tag=10, BUT THIS IS IRRELEVANT  -  the `PORT_VLAN_ACCESS` case of
+    `input_vid_is_valid()` in `ofproto/ofproto-dpif-xlate.c` rejects ANY tagged ingress on
     an access port, regardless of VID alignment. The rule is "tagged frames cannot
     ingress on access ports", NOT "VID must match tag". This is the corrected
     source-citation insight that disproves the "lucky alignment" framing.
@@ -1146,22 +1160,22 @@ field. This §8 follows the corrected narrative per RESEARCH §6, and the falsif
   Walk through:
 
   - `Flow: arp,in_port=1,vlan_tci=0x0000,...`  -  the frame is UNTAGGED on `trunk-a`'s wire
-    because trunk-b's access-mode egress (`xvlan_output_translate()` PORT_VLAN_ACCESS at
-    `ofproto-dpif-xlate.c:2499-2501` `memset(out_xvlan, 0, ...)`) STRIPPED the tag at
-    egress. `vlan_tci=0x0000` means VID=0, no tag.
+    because trunk-b's access-mode egress STRIPPED the tag (the `PORT_VLAN_ACCESS` case of
+    `xvlan_output_translate()` executes `memset(out_xvlan, 0, ...)`). `vlan_tci=0x0000`
+    means VID=0, no tag.
   - `>>>> dropping VLAN 0 packet received on port trunk-a not configured for trunking
     VLAN 0 <<<<`  -  **the OTHER verbatim drop diagnostic.** The untagged frame has VID=0;
-    `xbundle_trunks_vlan(trunks=[10,20], vid=0)` returns false (0 is not in {10, 20});
-    `input_vid_is_valid()` PORT_VLAN_TRUNK at `ofproto-dpif-xlate.c:2363-2371` drops with
-    this message.
+    `xbundle_trunks_vlan(trunks=[10,20], vid=0)` returns false (0 is not in {10, 20}); the
+    `PORT_VLAN_TRUNK` case of `input_vid_is_valid()` in `ofproto/ofproto-dpif-xlate.c`
+    drops with this message.
   - `Datapath actions: drop`.
 
   **The two-error-paths table (RESEARCH §6.5 verbatim):**
 
-  | Direction | Frame state at far-bridge ingress | Dropped at | Drop reason (verbatim from ofproto/trace) | Source line |
+  | Direction | Frame state at far-bridge ingress | Dropped at | Drop reason (verbatim from ofproto/trace) | Source |
   |---|---|---|---|---|
-  | br-lab -> br-lab2 (h1 toward h2) | TAGGED VID=10 (trunk-a egress preserved tag) | trunk-b ingress | `dropping VLAN 10 tagged packet received on port trunk-b configured as VLAN 10 access port` | xlate.c:2346-2354 (PORT_VLAN_ACCESS branch of `input_vid_is_valid()`) |
-  | br-lab2 -> br-lab (h2 toward h1) | UNTAGGED VID=0 (trunk-b egress popped tag) | trunk-a ingress | `dropping VLAN 0 packet received on port trunk-a not configured for trunking VLAN 0` | xlate.c:2363-2371 (PORT_VLAN_TRUNK branch of `input_vid_is_valid()`) |
+  | br-lab -> br-lab2 (h1 toward h2) | TAGGED VID=10 (trunk-a egress preserved tag) | trunk-b ingress | `dropping VLAN 10 tagged packet received on port trunk-b configured as VLAN 10 access port` | `PORT_VLAN_ACCESS` case of `input_vid_is_valid()` in `ofproto/ofproto-dpif-xlate.c` |
+  | br-lab2 -> br-lab (h2 toward h1) | UNTAGGED VID=0 (trunk-b egress popped tag) | trunk-a ingress | `dropping VLAN 0 packet received on port trunk-a not configured for trunking VLAN 0` | `PORT_VLAN_TRUNK` case of `input_vid_is_valid()` in `ofproto/ofproto-dpif-xlate.c` |
 
   **The richer pedagogy** (RESEARCH §6.5):
 
@@ -1214,7 +1228,7 @@ field. This §8 follows the corrected narrative per RESEARCH §6, and the falsif
 **Axis: DBG (debug)**  -  Follow §9-§12 to learn the three-tier introspection stack
 (ofproto/trace simulation -> dpctl/dump-flows kernel cache -> NEW ovs-ofctl dump-flows
 --names OpenFlow rule table) and trace each behavior we built/broke in Acts 1+2 down to a
-specific function in `/root/ovs` at tag v2.17.9.
+specific function in the OVS source tree at tag v2.17.9.
 
 ---
 
@@ -1311,8 +1325,9 @@ Walk through:
 - **Carry-forward callout (D-25 Pillar 3):** the **action list outputs only to
   within-VLAN-10 destinations**  -  DP port 1 (br-lab internal) and DP port 3 (`trunk-a`,
   the path to h2 on br-lab2). NOT to h3's DP port 7 (h3 is V20 on `br-lab`  - 
-  `xbundle_includes_vlan()` PORT_VLAN_ACCESS at `xlate.c:2115-2116` evaluates h3's
-  bundle as V20 ≠ 10, and h3 is excluded from the flood). NOT to h4's DP port either
+  the `PORT_VLAN_ACCESS` case of `xbundle_includes_vlan()` in
+  `ofproto/ofproto-dpif-xlate.c` evaluates h3's bundle as V20 ≠ 10, and h3 is excluded
+  from the flood). NOT to h4's DP port either
   (h4 is V20 on br-lab2; even though the trunk hop is included because V10 IS in
   `[10, 20]`, h4 is on V20, so once the frame crosses to br-lab2 the access-port-egress
   filter excludes h4).
@@ -1509,61 +1524,63 @@ then carry the consequences. Phase 3 IS the deliberate empty-table setup.
 
 ---
 
-### 12. Source pointers  -  where trunk frames are admitted, filtered, and preserved in /root/ovs at v2.17.9
+### 12. Source pointers  -  where trunk frames are admitted, filtered, and preserved at v2.17.9
 
 **Header note** (replaces Phase 2's per-citation v3.7.90-vs-v2.17.9 disclaimer):
 
-*Source pointers below cite `/root/ovs` at tag **v2.17.9** (commit 0bea06d99  -  "Set
-release date for 2.17.9."). The running binary is OVS 2.17.9 from Ubuntu apt. **Line
-numbers match the running daemon byte-for-byte**  -  no version skew; CITATION-AUDIT.md
-attests the alignment. Each citation follows the Pattern 11 format `file:line  - 
-paraphrase`.*
+*Source pointers below cite the OVS source tree checked out at tag **v2.17.9** (commit
+0bea06d99  -  "Set release date for 2.17.9."). The running binary is OVS 2.17.9 from Ubuntu
+apt, so its behavior matches this tree with no version skew. Each citation names the
+function, structure, macro, or column it refers to, followed by a short paraphrase of
+what that object does.*
 
 #### Phase 2 carry-forward citations (11 entries  -  re-pinned to v2.17.9)
 
-- `vswitchd/vswitch.ovsschema:173-177`  -  `vlan_mode` enum schema (5-value:
-  access/trunk/native-tagged/native-untagged/dot1q-tunnel). Phase 2 carry-forward; same
-  role in Phase 3 (the `trunk` value of this enum is what makes our trunk-a/trunk-b
-  ports trunk ports).
-- `vswitchd/vswitch.xml:1919-1934`  -  `vlan_mode` column doc. Phase 2 carry-forward; the
+- The `vlan_mode` column of the `Port` table in `vswitchd/vswitch.ovsschema`  -  the
+  5-value enum (access/trunk/native-tagged/native-untagged/dot1q-tunnel). Phase 2
+  carry-forward; same role in Phase 3 (the `trunk` value of this enum is what makes our
+  trunk-a/trunk-b ports trunk ports).
+- The `vlan_mode` column doc in `vswitchd/vswitch.xml`. Phase 2 carry-forward; the
   implicit-mode-from-tag inference rule still applies in Phase 3 (the *"Otherwise, the
-  port is a trunk port. The trunks column value is honored if it is present."* paragraph
-  at lines 1929-1933 is what makes our explicit `vlan_mode=trunk` defensive against
-  accidental future inference-path changes).
-- `vswitchd/vswitch.xml:1936-1942`  -  `tag` column doc. Phase 2 carry-forward; in Phase 3
+  port is a trunk port. The trunks column value is honored if it is present."* sentence
+  is what makes our explicit `vlan_mode=trunk` defensive against accidental future
+  inference-path changes).
+- The `tag` column doc in `vswitchd/vswitch.xml`. Phase 2 carry-forward; in Phase 3
   the `tag` field appears on `trunk-b` only when break 4 (B1a) sets `vlan_mode=access
   tag=10`.
-- `ofproto/ofproto-dpif-xlate.c:3083`  -  `xlate_normal()`. Phase 2 entry-point citation;
+- `xlate_normal()` in `ofproto/ofproto-dpif-xlate.c`. Phase 2 entry-point citation;
   same role for Phase 3 trunk frames (every frame transits this function regardless of
   port mode).
-- `ofproto/ofproto-dpif-xlate.c:2417`  -  `input_vid_is_valid()` PORT_VLAN_ACCESS branch.
-  Phase 2 access-port ingress citation; **Phase 3 §8 cross-references this for B1a
-  forward direction** (the verbatim drop message *"dropping VLAN 10 tagged packet
-  received on port trunk-b configured as VLAN 10 access port"* originates here, at
-  `xlate.c:2346-2354` within the same function's PORT_VLAN_ACCESS case).
-- `ofproto/ofproto-dpif-xlate.c:2455-2461`  -  `xvlan_input_translate()` PORT_VLAN_ACCESS
-  branch (stamps `tag` on ingress). Phase 2 carry-forward; cited in Phase 3 §4 for
-  contrast with the PORT_VLAN_TRUNK branch (next section).
-- `ofproto/ofproto-dpif-xlate.c:2499-2501`  -  `xvlan_output_translate()` PORT_VLAN_ACCESS
-  branch (`memset` zero = pop_vlan on egress). Phase 2 carry-forward; **Phase 3 §8
-  cross-references this** (this is what makes the B1a reverse-direction frame UNTAGGED
-  on `trunk-a`'s wire, which then triggers the trunk-port ingress drop).
-- `ofproto/ofproto-dpif-xlate.c:2115-2116`  -  `xbundle_includes_vlan()` PORT_VLAN_ACCESS
-  branch (egress filter for access ports). Phase 2 carry-forward; cited in Phase 3 §9
-  probe (c) for cross-VLAN within-bridge drop.
-- `ofproto/ofproto-dpif-xlate.c:3051`  -  `xlate_normal_flood()`. Phase 2 carry-forward;
+- The `PORT_VLAN_ACCESS` case of `input_vid_is_valid()` in
+  `ofproto/ofproto-dpif-xlate.c`. Phase 2 access-port ingress citation; **Phase 3 §8
+  cross-references this for B1a forward direction** (the verbatim drop message
+  *"dropping VLAN 10 tagged packet received on port trunk-b configured as VLAN 10 access
+  port"* originates from this same case).
+- The `PORT_VLAN_ACCESS` case of `xvlan_input_translate()` in
+  `ofproto/ofproto-dpif-xlate.c` (stamps `tag` on ingress). Phase 2 carry-forward; cited
+  in Phase 3 §4 for contrast with the PORT_VLAN_TRUNK case (next section).
+- The `PORT_VLAN_ACCESS` case of `xvlan_output_translate()` in
+  `ofproto/ofproto-dpif-xlate.c` (`memset` zero = pop_vlan on egress). Phase 2
+  carry-forward; **Phase 3 §8 cross-references this** (this is what makes the B1a
+  reverse-direction frame UNTAGGED on `trunk-a`'s wire, which then triggers the
+  trunk-port ingress drop).
+- The `PORT_VLAN_ACCESS` case of `xbundle_includes_vlan()` in
+  `ofproto/ofproto-dpif-xlate.c` (egress filter for access ports). Phase 2 carry-forward;
+  cited in Phase 3 §9 probe (c) for cross-VLAN within-bridge drop.
+- `xlate_normal_flood()` in `ofproto/ofproto-dpif-xlate.c`. Phase 2 carry-forward;
   cited in Phase 3 §4 (the broadcast-loop iteration that uses `xbundle_includes_vlan()`
   on each candidate destination bundle).
-- `ofproto/ofproto-dpif-xlate.c:2536`  -  `output_normal()`. Phase 2 carry-forward.
-- `vswitchd/bridge.c:1250`  -  the misconfig-4-Phase-2 WARN (`tag` + `trunks` conflict).
-  Phase 2 carry-forward; **Phase 3 deliberately skips re-demonstrating** because it was
-  exhausted by Phase 2 break 4  -  same line, same WARN, same source. Reference here for
-  completeness, not re-cited in Phase 3 break narratives.
+- `output_normal()` in `ofproto/ofproto-dpif-xlate.c`. Phase 2 carry-forward.
+- The `tag` + `trunks` conflict `VLOG_WARN` inside `port_configure()` in
+  `vswitchd/bridge.c`  -  the misconfig-4-Phase-2 WARN. Phase 2 carry-forward; **Phase 3
+  deliberately skips re-demonstrating** because it was exhausted by Phase 2 break 4  - 
+  same call, same WARN, same source. Reference here for completeness, not re-cited in
+  Phase 3 break narratives.
 
 #### NEW Phase 3 citations (7 entries  -  PORT_VLAN_TRUNK branches and the trunks-column triad)
 
-- `ofproto/ofproto-dpif-xlate.c:2463-2465`  -  `xvlan_input_translate()` PORT_VLAN_TRUNK
-  branch:
+- The `PORT_VLAN_TRUNK` case of `xvlan_input_translate()` in
+  `ofproto/ofproto-dpif-xlate.c`:
 
   ```c
   case PORT_VLAN_TRUNK:
@@ -1572,14 +1589,14 @@ paraphrase`.*
   ```
 
   **Preserves the wire's vlan_tci verbatim into internal context.** Opposite of the
-  access-port stamping at lines 2455-2461 (which zero-initializes and then assigns
+  access-port case just above (which zero-initializes and then assigns
   `xvlan->v[0].vid = in_xbundle->vlan`). The trunk port TRUSTS the wire; the access port
-  STAMPS what was missing. This single branch is the source-level reason that "access
+  STAMPS what was missing. This single case is the source-level reason that "access
   ports turn untagged-on-wire frames into tagged-internally frames" while "trunk ports
   keep the wire's existing tag".
 
-- `ofproto/ofproto-dpif-xlate.c:2503-2506`  -  `xvlan_output_translate()` PORT_VLAN_TRUNK
-  branch:
+- The `PORT_VLAN_TRUNK` case of `xvlan_output_translate()` in
+  `ofproto/ofproto-dpif-xlate.c`:
 
   ```c
   case PORT_VLAN_TRUNK:
@@ -1588,15 +1605,14 @@ paraphrase`.*
       break;
   ```
 
-  **Preserves the tag on the wire on egress.** Opposite of the access-port pop_vlan at
-  lines 2499-2501 (`memset(out_xvlan, 0, sizeof(*out_xvlan))`). **This is the function
-  whose behavior makes 802.1Q tags visible to `tcpdump -e` on the `trunk-a` wire**
-  (proven verbatim by §3 D1 capture). PORT_VLAN_TRUNK and PORT_VLAN_NATIVE_TAGGED share
-  this branch  -  Phase 4 will re-cite the same line range when teaching native-tagged
-  egress.
+  **Preserves the tag on the wire on egress.** Opposite of the access-port case's
+  pop_vlan (`memset(out_xvlan, 0, sizeof(*out_xvlan))`). **This is the function whose
+  behavior makes 802.1Q tags visible to `tcpdump -e` on the `trunk-a` wire** (proven
+  verbatim by §3 D1 capture). PORT_VLAN_TRUNK and PORT_VLAN_NATIVE_TAGGED share this
+  case  -  Phase 4 will name the same case when teaching native-tagged egress.
 
-- `ofproto/ofproto-dpif-xlate.c:2118-2121`  -  `xbundle_includes_vlan()` PORT_VLAN_TRUNK
-  branch:
+- The `PORT_VLAN_TRUNK` case of `xbundle_includes_vlan()` in
+  `ofproto/ofproto-dpif-xlate.c`:
 
   ```c
   case PORT_VLAN_TRUNK:
@@ -1607,11 +1623,11 @@ paraphrase`.*
 
   **The egress trunk-allowlist enforcement entry point**  -  delegates the actual allowlist
   check to `xbundle_trunks_vlan()` (next entry). All three "non-pure-access" port modes
-  share this branch. This is the function whose return value, in B2's case, returns
+  share this case. This is the function whose return value, in B2's case, returns
   false for VID=20 (because 20 is not in `trunks=[10]`) and excludes `trunk-a` from the
   flood action list.
 
-- `ofproto/ofproto-dpif-xlate.c:2098-2103`  -  `xbundle_trunks_vlan()`  -  **the Phase 3
+- `xbundle_trunks_vlan()` in `ofproto/ofproto-dpif-xlate.c`  -  **the Phase 3
   centerpiece source citation**:
 
   ```c
@@ -1625,20 +1641,21 @@ paraphrase`.*
 
   Three observations:
 
-  - Line 2101 (`bundle->vlan_mode != PORT_VLAN_ACCESS`)  -  access ports do not participate
-    in trunk-allowlist checks; they have their own VID==tag check at xlate.c:2115-2116.
-  - Line 2102 first sub-clause (`!bundle->trunks`)  -  when `bundle->trunks` is `NULL`, ALL
-    VIDs are allowed. **This is the runtime side of `vswitch.xml:1944-1955`'s "if it is
+  - The `bundle->vlan_mode != PORT_VLAN_ACCESS` clause  -  access ports do not participate
+    in trunk-allowlist checks; they have their own VID==tag check in the `PORT_VLAN_ACCESS`
+    case of `xbundle_includes_vlan()`.
+  - The `!bundle->trunks` sub-clause  -  when `bundle->trunks` is `NULL`, ALL
+    VIDs are allowed. **This is the runtime side of the `trunks` column doc's "if it is
     empty, then the port trunks all VLANs"** (B3 / D-Phase3-06 centerpiece). The
-    OVSDB-empty-array -> runtime-NULL-bitmap connection is via `bridge.c:1217-1221` (next
-    entry).
-  - Line 2102 second sub-clause (`bitmap_is_set(bundle->trunks, vlan)`)  -  when
+    OVSDB-empty-array -> runtime-NULL-bitmap connection is via `port_configure()` in
+    `vswitchd/bridge.c` (next entry).
+  - The `bitmap_is_set(bundle->trunks, vlan)` sub-clause  -  when
     `bundle->trunks` is non-NULL, the standard bitmap membership check applies. **This
     is the function that returns false for break 1 (B2  -  V20 not in `trunks=[10]`) and
     break 3 (B5  -  V30 not in `trunks=[10,20]`).**
 
-- `ofproto/ofproto-dpif-xlate.c:2363-2371`  -  `input_vid_is_valid()` PORT_VLAN_TRUNK
-  branch:
+- The `PORT_VLAN_TRUNK` case of `input_vid_is_valid()` in
+  `ofproto/ofproto-dpif-xlate.c`:
 
   ```c
   case PORT_VLAN_TRUNK:
@@ -1654,10 +1671,10 @@ paraphrase`.*
 
   **Emits the `>>>>` diagnostic for B1a reverse direction.** When the untagged frame
   arrives at `trunk-a` (vid=0), `xbundle_trunks_vlan(trunks=[10,20], vid=0)` returns
-  false (0 not in {10, 20}), and this branch emits the verbatim *"dropping VLAN 0 packet
+  false (0 not in {10, 20}), and this case emits the verbatim *"dropping VLAN 0 packet
   received on port trunk-a not configured for trunking VLAN 0"* we saw in §8.
 
-- `vswitchd/vswitch.xml:1944-1955`  -  `trunks` column documentation:
+- The `trunks` column doc in `vswitchd/vswitch.xml`:
 
   ```xml
   <column name="trunks">
@@ -1674,11 +1691,12 @@ paraphrase`.*
   </column>
   ```
 
-  **The phrase "if it is empty, then the port trunks all VLANs" at line 1947-1948 is
-  the documentation half of the empty-list-means-all trap** (B3 / D-Phase3-06
-  centerpiece  -  paired with the runtime side at `xlate.c:2098-2103`).
+  **The phrase "if it is empty, then the port trunks all VLANs" in that first
+  paragraph is the documentation half of the empty-list-means-all trap** (B3 /
+  D-Phase3-06 centerpiece  -  paired with the runtime side in `xbundle_trunks_vlan()`).
 
-- `vswitchd/bridge.c:1217-1221`  -  schema-to-runtime translation for trunks:
+- The VLAN-trunks block of `port_configure()` in `vswitchd/bridge.c`  -  the
+  schema-to-runtime translation for trunks:
 
   ```c
   /* Get VLAN trunks. */
@@ -1690,13 +1708,14 @@ paraphrase`.*
 
   **The schema-to-runtime bridge for the empty-list-means-all behavior.** When the OVSDB
   `trunks` column is empty (`[]`), `cfg->n_trunks == 0`, so `s.trunks` stays at its
-  initial `NULL` value. That `NULL` is what `xbundle_trunks_vlan()` checks via
-  `!bundle->trunks` at `xlate.c:2102` to bypass the bitmap membership test. **This
+  initial `NULL` value. That `NULL` is what `xbundle_trunks_vlan()` checks via its
+  `!bundle->trunks` sub-clause to bypass the bitmap membership test. **This
   completes the schema-vs-source-vs-runtime triad** introduced in §6 B3 pedagogy:
 
-  - Schema: `vswitch.xml:1944-1955` (the doc).
-  - Schema-to-runtime: `bridge.c:1217-1221` (the translation).
-  - Runtime check: `xlate.c:2098-2103` (the bypass).
+  - Schema: the `trunks` column doc in `vswitchd/vswitch.xml` (the doc).
+  - Schema-to-runtime: `port_configure()` in `vswitchd/bridge.c` (the translation).
+  - Runtime check: `xbundle_trunks_vlan()` in `ofproto/ofproto-dpif-xlate.c` (the
+    bypass).
 
   Three layers, three perspectives, ONE configuration trap. (Phase 2 break 4 was the
   FIRST instance of the schema-vs-source-vs-runtime triad pedagogy; Phase 3 break 2 is
@@ -1704,11 +1723,12 @@ paraphrase`.*
 
 #### Closing paragraph
 
-The Phase 3 trunk-port semantic is **two function calls** (`xvlan_input_translate()`
-PORT_VLAN_TRUNK at `xlate.c:2463-2465` + `xvlan_output_translate()` PORT_VLAN_TRUNK at
-`xlate.c:2503-2506`) **plus one allowlist function** (`xbundle_trunks_vlan()` at
-`xlate.c:2098-2103`) **plus one schema document** (`vswitch.xml:1944-1955`) **plus one
-schema-to-runtime translation** (`bridge.c:1217-1221`). Phase 4 (Native VLAN Modes) will
-reuse the same translation engine  -  same entry points, same egress filter  -  but with
-`PORT_VLAN_NATIVE_TAGGED` and `PORT_VLAN_NATIVE_UNTAGGED` branches taken instead of the
-`PORT_VLAN_TRUNK` branches we walked through in Phase 3.
+The Phase 3 trunk-port semantic is **two function calls** (the `PORT_VLAN_TRUNK` case of
+`xvlan_input_translate()` plus the `PORT_VLAN_TRUNK` case of `xvlan_output_translate()`)
+**plus one allowlist function** (`xbundle_trunks_vlan()`, all three in
+`ofproto/ofproto-dpif-xlate.c`) **plus one schema document** (the `trunks` column doc in
+`vswitchd/vswitch.xml`) **plus one schema-to-runtime translation** (`port_configure()` in
+`vswitchd/bridge.c`). Phase 4 (Native VLAN Modes) will reuse the same translation engine
+ -  same entry points, same egress filter  -  but with the `PORT_VLAN_NATIVE_TAGGED` and
+`PORT_VLAN_NATIVE_UNTAGGED` cases taken instead of the `PORT_VLAN_TRUNK` cases we walked
+through in Phase 3.

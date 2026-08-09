@@ -10,6 +10,8 @@ If you have configured MAC address tables on a Cisco Catalyst switch (`show mac 
 
 Open vSwitch implements this entire MAC-learning, lookup, and aging pipeline in software. It provides the same basic switching behavior: unknown unicast frames are flooded to all ports in a VLAN, source MAC addresses are learned upon ingress, and subsequent unicast frames are sent directly to the learned port.
 
+Source citations point into the OVS source tree checked out at tag `v2.17.9`, at `/home/engineer/ovs`. Each one names the function, structure, macro, or schema column it refers to, followed by the file that holds it, so you can find it with `grep -n` regardless of which version you have checked out.
+
 ```
 ! Cisco IOS                                      # Open vSwitch
 mac address-table aging-time 15                  ovs-vsctl set Bridge br-lab other_config:mac-aging-time=15
@@ -1036,45 +1038,45 @@ This proves that OVS separates its learning keys by VLAN. If OVS used Shared VLA
 
 ## Section 12: Source Citation Tour
 
-This section maps the OVS FDB implementation to specific files, functions, and line ranges in Open vSwitch version `v2.17.9` source code.
+This section maps the OVS FDB implementation to specific functions, structures, and schema columns, and the files that hold them, in Open vSwitch version `v2.17.9` source code.
 
-1. **OVSDB MAC Tuning Columns**: `vswitchd/vswitch.xml:1745-1772`  
-   Defines the schema columns `mac-aging-time` and `mac-table-size` inside the `Bridge` table, specifying their types, default values, and operational impacts.
+1. **OVSDB MAC Tuning Columns**: the `mac-aging-time` key and the `mac-table-size` key of the `other_config` column of the `Bridge` table, both defined in `vswitchd/vswitch.xml`  
+   Specifies each key's type, default value, and operational impact.
 
-2. **Database Handoff to Bridge Configuration**: `vswitchd/bridge.c:2174-2190`  
-   Inside `bridge_reconfigure()`, OVS reads the `other_config` map from the OVSDB Bridge row and applies `mac-aging-time` and `mac-table-size` to the in-memory bridge representation.
+2. **Database Handoff to Bridge Configuration**: `bridge_configure_mac_table()` in `vswitchd/bridge.c`  
+   Called from `bridge_reconfigure()`, this function reads the `other_config` map from the OVSDB Bridge row and applies `mac-aging-time` and `mac-table-size` to the in-memory bridge representation.
 
-3. **In-Memory FDB Struct & Lookup**: `lib/mac-learning.c:71-83`  
-   Defines the `mac_learning` lookup tables and the `mac_entry` structure. `mac_entry` keys are defined as `(mac, vlan)`.
+3. **In-Memory FDB Struct & Lookup**: struct `mac_entry` and struct `mac_learning`, both in `lib/mac-learning.h`  
+   `struct mac_entry` holds the `mac` and `vlan` fields that key each learned entry, and `struct mac_learning` holds the owning hash table together with the aging and size configuration. The hash lookup that keys on this `(mac, vlan)` pair is `mac_entry_lookup()` in `lib/mac-learning.c`.
 
-4. **MAC Aging Timers Limits**: `lib/mac-learning.c:193-199`  
-   Applies sanity clamps to the aging timer, enforcing that the minimum aging time cannot be less than `10` seconds and the maximum cannot exceed `1,000,000` seconds.
+4. **MAC Aging Timers Limits**: `normalize_idle_time()` in `lib/mac-learning.c`  
+   Applies sanity clamps to the aging timer, enforcing that the minimum aging time cannot be less than `15` seconds and the maximum cannot exceed `3600` seconds.
 
-5. **Table Size Constraints Clamps**: `lib/mac-learning.c:303-310`  
-   Enforces table constraints. If `mac-table-size` is unset, OVS defaults to `8192`. It also clamps the minimum table size to `10` entries and the maximum to `1,000,000` entries.
+5. **Table Size Constraints Clamps**: `mac_learning_set_max_entries()` in `lib/mac-learning.c`  
+   Clamps the minimum table size to `10` entries and the maximum to `1,000,000` entries. The `8192` default is applied earlier, by `bridge_configure_mac_table()` in `vswitchd/bridge.c`, when `mac-table-size` is unset in `other_config`.
 
-6. **MAC Entry Creation with VLAN-Keying**: `lib/mac-learning.c:346-357`  
-   Contains the core MAC learning allocation function `mac_learning_insert()`, which creates a new `mac_entry` keyed by `(vlan, mac)`.
+6. **MAC Entry Creation with VLAN-Keying**: `mac_learning_insert__()` in `lib/mac-learning.c`  
+   Contains the core MAC learning allocation logic, which creates a new `mac_entry` keyed by `(vlan, mac)`. The public `mac_learning_insert()` is a thin wrapper that calls this static function.
 
-7. **MAC Port Association & Updates**: `lib/mac-learning.c:520-553`  
-   Implements `mac_learning_changed()`, which updates an existing MAC entry's learned port and detects whether the host has moved from one port to another.
+7. **MAC Port Association & Updates**: `update_learning_table__()` in `lib/mac-learning.c`  
+   Updates an existing MAC entry's learned port and detects whether the host has moved from one port to another.
 
-8. **Dynamic FDB Purging**: `lib/mac-learning.c:623-633`  
-   Implements `mac_learning_flush()`, the underlying dynamic routine that wipes the entire in-memory MAC table when triggered.
+8. **Dynamic FDB Purging**: `mac_learning_flush()` in `lib/mac-learning.c`  
+   The underlying dynamic routine that wipes the entire in-memory MAC table when triggered.
 
-9. **FDB Entry Expiry**: `lib/mac-learning.c:638-649`  
-   Contains `mac_learning_run()`, the periodic timer process that sweeps the FDB, identifies entries whose `age` exceeds the configured aging time, and deletes them.
+9. **FDB Entry Expiry**: `mac_learning_run()` in `lib/mac-learning.c`  
+   The periodic timer process that sweeps the FDB, identifies entries whose `age` exceeds the configured aging time, and deletes them.
 
-10. **Unixctl `fdb/show` Registration**: `ofproto/ofproto-dpif.c:5894-5927`  
-    Implements `ofproto_unixctl_fdb_show()`, which formats the in-memory MAC table entries into the standard text output displayed by `ovs-appctl fdb/show`.
+10. **Unixctl `fdb/show` Registration**: `ofproto_unixctl_fdb_show()` in `ofproto/ofproto-dpif.c`  
+    Formats the in-memory MAC table entries into the standard text output displayed by `ovs-appctl fdb/show`.
 
-11. **Unixctl `fdb/stats-show` Registration**: `ofproto/ofproto-dpif.c:6048-6079`  
-    Implements `ofproto_unixctl_fdb_stats_show()`, which collects, formats, and displays FDB counters (learned, expired, evicted, port moved) via `ovs-appctl fdb/stats-show`.
+11. **Unixctl `fdb/stats-show` Registration**: `ofproto_unixctl_fdb_stats_show()` in `ofproto/ofproto-dpif.c`  
+    Collects, formats, and displays FDB counters (learned, expired, evicted, port moved) via `ovs-appctl fdb/stats-show`.
 
-12. **Daemon Command Registration**: `ofproto/ofproto-dpif.c:6575-6586`  
+12. **Daemon Command Registration**: `ofproto_unixctl_init()` in `ofproto/ofproto-dpif.c`  
     Registers the `fdb/show`, `fdb/stats-show`, and `fdb/flush` commands with the OVS unixctl framework at startup.
 
-13. **Megaflow Revalidation & Purging**: `ofproto/ofproto-dpif-upcall.c:441-444`  
+13. **Megaflow Revalidation & Purging**: `udpif_init()` in `ofproto/ofproto-dpif-upcall.c`  
     Registers `revalidator/purge` and `revalidator/wait`, which allow userspace tools to force the revalidator threads to immediately sweep and clear the active megaflows.
 
 ---

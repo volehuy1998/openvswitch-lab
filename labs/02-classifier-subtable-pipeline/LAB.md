@@ -22,12 +22,14 @@ Open vSwitch faces the same problem in software. It must match packets against a
 
 OVS groups rules by mask at two different layers, and this lab works with both. The word "subtable" alone is ambiguous in OVS documentation, so this lab always qualifies it. One of the two layers lives in userspace; the other lives wherever the datapath backend lives, and on this lab's `system` datapath that is inside the Linux kernel module, where it is not literally called a "subtable" at all. Getting that distinction right is the single most important idea in this lab.
 
+Source citations point into the OVS source tree checked out at tag `v2.17.9`, at `/home/engineer/ovs`. Each one names the function, structure, macro, or schema column it refers to, followed by the file that holds it, so you can find it with `grep -n` regardless of which version you have checked out.
+
 The two layers are:
 
-- **The OpenFlow classifier subtable** (`struct cls_subtable`, `lib/classifier-private.h:29`): lives in userspace `ovs-vswitchd`. Groups OpenFlow rules by their own mask. Used during upcalls to find the matching OpenFlow rule and build a megaflow. This is the layer concepts 1 through 6 describe, and it exists no matter which datapath backend you use.
+- **The OpenFlow classifier subtable** (`struct cls_subtable` in `lib/classifier-private.h`): lives in userspace `ovs-vswitchd`. Groups OpenFlow rules by their own mask. Used during upcalls to find the matching OpenFlow rule and build a megaflow. This is the layer concepts 1 through 6 describe, and it exists no matter which datapath backend you use.
 - **The datapath mask grouping**: groups installed megaflows by their accumulated `wc` mask, on the fast path, so incoming packets match without reaching the OpenFlow classifier. Where this grouping physically lives, and what the OVS source calls it, depends entirely on the datapath backend. Concept 4 covers both backends and is explicit about which one this lab uses.
 
-A note on the term "DPCLS." DPCLS stands for datapath classifier, and `struct dpcls_subtable` (`lib/dpif-netdev-private-dpcls.h:67`) is a real structure in the OVS source. But it is the userspace datapath's implementation of the datapath mask grouping. It is instantiated only when a bridge uses `datapath_type=netdev`. This lab uses the default `datapath_type=system`, the Linux kernel datapath, which does not run `struct dpcls` in userspace at all. On the `system` datapath the same per-mask grouping exists, but it lives inside `openvswitch.ko` as a kernel `mask_array`, described in concept 4. For that reason this lab uses the neutral phrase "datapath mask grouping" or "kernel mask" for the fast-path layer, and reserves "DPCLS subtable" for the userspace `netdev` structure when it is named only as a source reference.
+A note on the term "DPCLS." DPCLS stands for datapath classifier, and `struct dpcls_subtable` in `lib/dpif-netdev-private-dpcls.h` is a real structure in the OVS source. But it is the userspace datapath's implementation of the datapath mask grouping. It is instantiated only when a bridge uses `datapath_type=netdev`. This lab uses the default `datapath_type=system`, the Linux kernel datapath, which does not run `struct dpcls` in userspace at all. On the `system` datapath the same per-mask grouping exists, but it lives inside `openvswitch.ko` as a kernel `mask_array`, described in concept 4. For that reason this lab uses the neutral phrase "datapath mask grouping" or "kernel mask" for the fast-path layer, and reserves "DPCLS subtable" for the userspace `netdev` structure when it is named only as a source reference.
 
 The key difference from a hardware TCAM: OVS discovers these mask groups dynamically. Every time you install an OpenFlow rule, OVS looks for an existing OpenFlow classifier subtable whose mask matches the rule's fields exactly. If one exists, the rule goes into that subtable. If not, OVS creates a new one. OpenFlow classifier subtables appear and disappear at runtime as rules are added and removed. Datapath mask groups appear and disappear as megaflows are installed and expire.
 
@@ -97,7 +99,7 @@ Lookup inside a single classifier subtable uses **staged hashing**, not a single
 1. For each segment that the subtable's mask covers, AND the packet's fields in that segment against the mask, hash the partial result, and check the segment's `ccmap`. If the segment's hash misses, the rest of the subtable is abandoned immediately. No further segments are examined.
 2. Only if every intermediate segment check passes does the lookup proceed to the final `rules` cmap for the definitive hash match.
 
-This staging is why the source comment in `lib/classifier.h` states: "Staged lookup does not reduce lookup time, and may increase it, because it changes a single hash table lookup into multiple hash table lookups. It reduces un-wildcarding significantly in important use cases." The performance trade-off is deliberate: by detecting a miss at the earliest possible segment, OVS avoids folding later field bits into `wc`, which keeps megaflow masks narrow.
+This staging is why the "Staged Lookup (Wildcard Optimization)" section of the comment documenting `struct classifier` in `lib/classifier.h` states: "Staged lookup does not reduce lookup time, and it may increase it, because it changes a single hash table lookup into multiple hash table lookups. It reduces un-wildcarding significantly in important use cases." The performance trade-off is deliberate: by detecting a miss at the earliest possible segment, OVS avoids folding later field bits into `wc`, which keeps megaflow masks narrow.
 
 When a subtable is checked and every stage matches all the way to the final cmap (finding a rule), the full subtable mask is folded into `wc`. When a subtable is checked and a miss is detected at an intermediate stage, only the fields from the segments processed before the miss are folded into `wc`. The fields in later segments are not examined and do not appear in `wc`. Concept 6 explains `wc` in detail.
 
@@ -113,9 +115,9 @@ When a megaflow is installed on the fast path, the datapath stores it in a group
 
 What this grouping is named, and where it physically lives, depends entirely on the datapath backend. OVS has two backends, selected per bridge by the `datapath_type` setting. They share no fast-path code.
 
-The `system` datapath (`datapath_type=system`, the default) uses `openvswitch.ko`, a Linux kernel module. Its userspace control side is in `lib/dpif-netlink.c`, which defines `dpif_netlink_class` at `lib/dpif-netlink.c:4495` with the type string `"system"`. When `ovs-vswitchd` installs a megaflow here, it sends an `OVS_FLOW_CMD_NEW` Netlink message to `openvswitch.ko` via `nl_transact_multiple` at `lib/dpif-netlink.c:2139`. The megaflow is then stored inside the kernel module, in kernel space. The mask grouping that matches subsequent packets also lives in kernel space. The kernel does not call these groups "DPCLS subtables." It keeps a `struct mask_array` (`datapath/flow_table.h:43`) whose `masks[]` entries are `struct sw_flow_mask` (`datapath/flow.h:181`), one element per distinct mask. Each installed flow points at the `sw_flow_mask` it belongs to. The userspace `struct dpcls_subtable` code is not involved at all. **This is the datapath this lab uses.** The topology block says "type: system / kernel datapath."
+The `system` datapath (`datapath_type=system`, the default) uses `openvswitch.ko`, a Linux kernel module. Its userspace control side is in `lib/dpif-netlink.c`, which defines the `dpif_netlink_class` structure with the type string `"system"`. When `ovs-vswitchd` installs a megaflow here, it sends an `OVS_FLOW_CMD_NEW` Netlink message to `openvswitch.ko` via the `nl_transact_multiple()` call inside `dpif_netlink_operate__()`. The megaflow is then stored inside the kernel module, in kernel space. The mask grouping that matches subsequent packets also lives in kernel space. The kernel does not call these groups "DPCLS subtables." It keeps a `struct mask_array` (in `datapath/flow_table.h`) whose `masks[]` entries are `struct sw_flow_mask` (in `datapath/flow.h`), one element per distinct mask. Each installed flow points at the `sw_flow_mask` it belongs to. The userspace `struct dpcls_subtable` code is not involved at all. **This is the datapath this lab uses.** The topology block says "type: system / kernel datapath."
 
-The `netdev` datapath (`datapath_type=netdev`) uses no kernel module for packet forwarding. Its implementation is entirely in `lib/dpif-netdev.c`, which defines `dpif_netdev_class` at `lib/dpif-netdev.c:9545` with the type string `"netdev"`. When a megaflow is installed there, `dp_netdev_flow_add` at `lib/dpif-netdev.c:4078` allocates a `struct dp_netdev_flow` and inserts its embedded `dpcls_rule` into a `struct dpcls_subtable` via `dpcls_insert` at `lib/dpif-netdev.c:4131`. Everything lives in userspace heap memory inside the `ovs-vswitchd` process. No Netlink, no kernel crossing. The `struct dpcls_subtable` defined at `lib/dpif-netdev-private-dpcls.h:67` is the per-mask group for this path, and it is where the name DPCLS subtable comes from. This datapath is used primarily for DPDK workloads. **This lab never uses it.** It is named here only so the source reference is unambiguous.
+The `netdev` datapath (`datapath_type=netdev`) uses no kernel module for packet forwarding. Its implementation is entirely in `lib/dpif-netdev.c`, which defines the `dpif_netdev_class` structure with the type string `"netdev"`. When a megaflow is installed there, `dp_netdev_flow_add()` allocates a `struct dp_netdev_flow`, and before returning that same function inserts the new flow's embedded `dpcls_rule` into a `struct dpcls_subtable` with a call to `dpcls_insert()`. Everything lives in userspace heap memory inside the `ovs-vswitchd` process. No Netlink, no kernel crossing. `struct dpcls_subtable` in `lib/dpif-netdev-private-dpcls.h` is the per-mask group for this path, and it is where the name DPCLS subtable comes from. This datapath is used primarily for DPDK workloads. **This lab never uses it.** It is named here only so the source reference is unambiguous.
 
 The practical consequence for this lab is direct. The userspace `struct dpcls_subtable` is never created when the bridge uses `datapath_type=system`. Any attempt to inspect live `dpcls_subtable` instances on a `system` bridge finds nothing, because none exist. The grouping is real, but it is a kernel `sw_flow_mask` array, reachable from userspace only through the statistics the kernel chooses to export. Concept 4 is the reason Act 7 reads the mask grouping with `ovs-dpctl show -s` rather than by trying to dump userspace DPCLS structures.
 
@@ -154,7 +156,7 @@ Where the two layers differ:
 | When it is consulted | During an upcall, to find the matching OpenFlow rule | On every packet that misses the fast-path caches, before any upcall |
 | What a miss triggers | No higher-priority match found; the flow is unmatched | Upcall to `ovs-vswitchd`, which runs TSS over OpenFlow classifier subtables |
 | How you observe it on this lab | Inferred from `ofproto/trace` and `ovs-ofctl dump-flows` | Count read from `ovs-dpctl show -s` as `masks: total:N` |
-| Source reference | `lib/classifier-private.h:29` | `datapath/flow.h:181` and `datapath/flow_table.h:43` (`system` path); `lib/dpif-netdev-private-dpcls.h:67` (`netdev` path) |
+| Source reference | `struct cls_subtable` in `lib/classifier-private.h` | `struct sw_flow_mask` in `datapath/flow.h` and `struct mask_array` in `datapath/flow_table.h` (`system` path); `struct dpcls_subtable` in `lib/dpif-netdev-private-dpcls.h` (`netdev` path) |
 
 Both layers shrink when their contents are removed. OpenFlow classifier subtables vanish when the last OpenFlow rule sharing their mask is deleted. Datapath mask groups vanish when the last megaflow sharing their mask ages out or is explicitly flushed, which is exactly what `masks: total:N` falling back toward zero shows you in Act 7.
 
@@ -164,7 +166,7 @@ One classifier subtable lookup answers the question: "Does this packet match any
 
 The name comes from a 1999 academic paper by Srinivasan, Suri, and Varghese. A "tuple" in that paper means a particular combination of fields being matched, which is exactly what OVS calls a mask. Searching across all tuples is therefore Tuple Space Search.
 
-TSS is also used on the fast path to walk the datapath mask groups and find a matching megaflow, but that is a separate implementation living in the datapath rather than in the OpenFlow classifier. The reading-the-source act at the end of this lab covers both. For now, TSS here refers to the OpenFlow classifier implementation in `classifier_lookup__` at `lib/classifier.c:938`.
+TSS is also used on the fast path to walk the datapath mask groups and find a matching megaflow, but that is a separate implementation living in the datapath rather than in the OpenFlow classifier. The reading-the-source act at the end of this lab covers both. For now, TSS here refers to the OpenFlow classifier implementation in `classifier_lookup__()` in `lib/classifier.c`.
 
 The algorithm:
 
@@ -277,9 +279,9 @@ Once a megaflow is installed in the kernel datapath, packets that match it are p
 
 ## Data structures you will observe (source code guide)
 
-Before running any commands, read the three structures that govern everything in this lab. These are in the OVS source at `/home/engineer/ovs_lab/ovs`, checked out to tag v2.17.9.
+Before running any commands, read the three structures that govern everything in this lab. These are in the OVS source tree described above.
 
-### struct classifier (lib/classifier.h:334)
+### struct classifier (lib/classifier.h)
 
 ```c
 struct classifier {
@@ -298,7 +300,7 @@ struct classifier {
 
 One `struct classifier` lives inside every OVS bridge. The `subtables` field is a priority-sorted vector of pointers to classifier subtables. The `tries[]` array can hold up to three prefix tries (`CLS_MAX_TRIES = 3`), but OVS initializes OpenFlow table classifiers with exactly two default prefix fields: `MFF_IPV4_DST` and `MFF_IPV4_SRC` (set in `ofproto/ofproto.c` via `classifier_set_prefix_fields`). Two tries are therefore active in a normal bridge: one for `nw_dst` and one for `nw_src`. Prefix tries are what produce clean `/N` prefix masks in megaflows instead of arbitrary bit patterns.
 
-### struct cls_subtable (lib/classifier-private.h:29)
+### struct cls_subtable (lib/classifier-private.h)
 
 ```c
 struct cls_subtable {
@@ -329,7 +331,7 @@ struct cls_subtable {
 
 Every classifier subtable has exactly one `mask`. All rules in the classifier subtable match on the same set of fields with the same bit widths. The `rules` cmap is a hash table keyed by a packet's field values ANDed with the mask. The `trie_plen[]` array records how many prefix bits each IP trie covers for this classifier subtable, which controls how tightly the classifier wildcards IP addresses in megaflows.
 
-### struct cls_match (lib/classifier-private.h:64)
+### struct cls_match (lib/classifier-private.h)
 
 ```c
 struct cls_match {
@@ -346,7 +348,7 @@ struct cls_match {
 
 Each installed OpenFlow rule becomes one `cls_match` inside a classifier subtable. The `flow` field stores only the values for the fields the classifier subtable's mask selects -- all other fields are omitted. The `next` pointer chains together multiple rules with the same field values but different priorities; the `priority` field is used to resolve ties.
 
-### struct miniflow (lib/flow.h:518)
+### struct miniflow (lib/flow.h)
 
 ```c
 struct miniflow {
@@ -359,7 +361,7 @@ struct miniflow {
 
 A full `struct flow` occupies 672 bytes and stores every packet header field OVS understands. `FLOW_U64S` is defined as `sizeof(struct flow) / sizeof(uint64_t)`, which equals 84 at v2.17.9. A `struct miniflow` is a compressed version: a bitmap (`map`) marks which 64-bit units are present, and only the values for present units are stored immediately after the struct in memory. A rule matching only `nw_src` stores one 64-bit value rather than 672 bytes. This compression is why OVS can hold tens of thousands of flows without excessive memory pressure.
 
-### struct flowmap (lib/flow.h:281)
+### struct flowmap (lib/flow.h)
 
 ```c
 struct flowmap {
@@ -373,7 +375,7 @@ The flowmap is the bitmap inside each miniflow. Each bit corresponds to one 64-b
 
 ## The Tuple Space Search algorithm
 
-When a packet arrives and misses the fast-path caches (EMC, SMC), OVS calls `classifier_lookup__` (lib/classifier.c:938). This function implements Tuple Space Search over classifier subtables:
+When a packet arrives and misses the fast-path caches (EMC, SMC), OVS calls `classifier_lookup__()` in `lib/classifier.c`. This function implements Tuple Space Search over classifier subtables:
 
 1. Walk the `subtables` priority vector from highest priority to lowest.
 2. For each classifier subtable, AND the packet's fields with the classifier subtable's mask to form a search key.
@@ -519,7 +521,7 @@ When a packet arrives and misses the fast-path caches, OVS walks the three class
 2. Apply the priority-200 classifier subtable's mask and hash. Check for a match.
 3. Apply the priority-100 classifier subtable's mask and hash. Check for a match.
 
-The walk stops when the remaining classifier subtables have a `max_priority` lower than the best match found so far. In the source code at `lib/classifier.c:969`:
+The walk stops when the remaining classifier subtables have a `max_priority` lower than the best match found so far. The `PVECTOR_FOR_EACH_PRIORITY` loop that implements this cutoff, inside `classifier_lookup__()` in `lib/classifier.c`, reads:
 
 ```c
 PVECTOR_FOR_EACH_PRIORITY (subtable, hard_pri + 1, 2, sizeof *subtable,
@@ -794,7 +796,7 @@ First question: "Which megaflows are installed right now?" The command is `ovs-a
 
 Second question: "How many distinct masks does the datapath hold, and how hard is each packet working?" The command is `ovs-dpctl show -s`, equivalently `ovs-appctl dpctl/show -s`. It prints a `masks:` line. That line is the direct, no-patch way to observe the mask grouping concept 4 describes.
 
-It is worth being precise about why the second command is necessary and why there is no command that dumps the kernel mask groups one by one. Concept 4 established that on the `system` datapath the per-mask grouping lives inside `openvswitch.ko` as a `struct mask_array` of `struct sw_flow_mask` entries (`datapath/flow_table.h:43`, `datapath/flow.h:181`). Those structures are kernel memory. Userspace cannot walk them directly. The kernel exports only a summary: a count of how many masks exist, plus how many mask lookups packets have performed. That summary travels to userspace inside the Netlink datapath statistics, where `get_dp_stats` fills `mega_stats->n_masks = ovs_flow_tbl_num_masks(&dp->table)` at `datapath/datapath.c:714`. The userspace side prints it in `show_dpif` at `lib/dpctl.c:637` through `lib/dpctl.c:643`. The `struct dpcls_subtable` from `lib/dpif-netdev-private-dpcls.h:67` is never created on this datapath, so there is nothing in userspace to dump. The mask count is the grouping made visible.
+It is worth being precise about why the second command is necessary and why there is no command that dumps the kernel mask groups one by one. Concept 4 established that on the `system` datapath the per-mask grouping lives inside `openvswitch.ko` as a `struct mask_array` (in `datapath/flow_table.h`) of `struct sw_flow_mask` entries (in `datapath/flow.h`). Those structures are kernel memory. Userspace cannot walk them directly. The kernel exports only a summary: a count of how many masks exist, plus how many mask lookups packets have performed. That summary travels to userspace inside the Netlink datapath statistics, where `get_dp_stats()` fills in the statement `mega_stats->n_masks = ovs_flow_tbl_num_masks(&dp->table)` in `datapath/datapath.c`. The userspace side prints it in `show_dpif()` in `lib/dpctl.c`, first guarding the print with `if (stats.n_masks != UINT32_MAX)` and then formatting `stats.n_masks` into the `masks:` line. `struct dpcls_subtable` from `lib/dpif-netdev-private-dpcls.h` is never created on this datapath, so there is nothing in userspace to dump. The mask count is the grouping made visible.
 
 ### Install two rules with two mask shapes
 
@@ -1115,7 +1117,7 @@ The megaflow mask is `/20`, not `/24`. The source address 10.0.16.1 does not fal
 
 This demonstrates why prefix tries are used for IP addresses instead of bit-partition masks: IP addresses appear in prefix form in rules (/24, /16, /32), and a trie naturally tracks those prefix boundaries. The result is always a clean /N mask in the megaflow, never an arbitrary bit pattern like 0x2000/0xe000.
 
-The relationship between trie prefix lengths and classifier subtable masks is stored in `trie_plen[]` inside `struct cls_subtable` at `lib/classifier-private.h:45`. Each entry in `trie_plen[]` records how many bits of prefix the classifier trie covers for a given IP field in that classifier subtable. When `find_match_wc` (lib/classifier.c:1685) consults the trie, it uses `trie_plen` to determine how tightly to set the wildcard in `wc` for that field.
+The relationship between trie prefix lengths and classifier subtable masks is stored in the `trie_plen[]` field of `struct cls_subtable` in `lib/classifier-private.h`. Each entry in `trie_plen[]` records how many bits of prefix the classifier trie covers for a given IP field in that classifier subtable. When `find_match_wc()` in `lib/classifier.c` consults the trie, it uses `trie_plen` to determine how tightly to set the wildcard in `wc` for that field.
 
 ---
 
@@ -1379,7 +1381,7 @@ No namespaces, no bridges, no OVS interfaces.
 
 The complete lookup flow from packet arrival to megaflow mask can be followed in three functions.
 
-### classifier_lookup__ (lib/classifier.c:938)
+### classifier_lookup__() (lib/classifier.c)
 
 This is the entry point for every packet that reaches the OpenFlow classifier. The key logic is:
 
@@ -1398,7 +1400,7 @@ PVECTOR_FOR_EACH_PRIORITY (subtable, hard_pri + 1, 2, sizeof *subtable,
 
 The `wc` argument accumulates which fields were consulted. After this function returns, the calling code builds the megaflow mask from `wc`.
 
-### find_match_wc (lib/classifier.c:1685)
+### find_match_wc() (lib/classifier.c)
 
 This function performs the lookup within a single classifier subtable using the staged hashing described in Concept 3. For each segment in the subtable's `index_maps[]` array:
 
@@ -1418,9 +1420,9 @@ The two narrowing mechanisms -- trie-derived prefix boundaries and staged-lookup
 
 The first two functions run during the upcall, in userspace, and exist for every bridge. The fast-path mask walk that handles already-installed megaflows is different code in each datapath backend. This lab's `system` bridge uses the kernel version, but the userspace version is easier to read, so both are presented here. They implement the same idea: walk the mask groups, AND each mask against the packet, hash, look up.
 
-The kernel version (the one this lab actually uses) is `flow_lookup` at `datapath/flow_table.c:621`. It walks the `struct mask_array` introduced in concept 4 and calls `masked_flow_lookup` at `datapath/flow_table.c:596` once per mask. Each call ANDs the packet key with one `sw_flow_mask`, hashes, and probes the flow hash table. The loop increments `n_mask_hit` for every mask it touches, and that running total is what eventually surfaces as the `masks: hit` field in `ovs-dpctl show -s`. The live mask count comes from `ovs_flow_tbl_num_masks` at `datapath/flow_table.c:799`, the function `get_dp_stats` calls to fill `n_masks`. Reading these three kernel functions makes the Act 7 output concrete: `total` is the size of the `mask_array`, and `hit` is the accumulated `n_mask_hit`.
+The kernel version (the one this lab actually uses) is `flow_lookup()` in `datapath/flow_table.c`. It walks the `struct mask_array` introduced in concept 4 and calls `masked_flow_lookup()`, also in `datapath/flow_table.c`, once per mask. Each call ANDs the packet key with one `sw_flow_mask`, hashes, and probes the flow hash table. The loop increments `n_mask_hit` for every mask it touches, and that running total is what eventually surfaces as the `masks: hit` field in `ovs-dpctl show -s`. The live mask count comes from `ovs_flow_tbl_num_masks()`, also in `datapath/flow_table.c`, the function `get_dp_stats()` calls to fill `n_masks`. Reading these three kernel functions makes the Act 7 output concrete: `total` is the size of the `mask_array`, and `hit` is the accumulated `n_mask_hit`.
 
-The userspace version is `dpcls_lookup` at `lib/dpif-netdev.c:10053` (prototype at `lib/dpif-netdev-private-dpcls.h:129`). It runs only on a `netdev` bridge, which this lab does not build, but its inner loop is the clearest expression of the algorithm. It uses `netdev_flow_key` (defined at `lib/dpif-netdev-private-dpcls.h:39`) instead of miniflow, and its `struct dpcls_subtable` groups hold megaflows rather than OpenFlow rules. The inner loop iterates the subtables and calls each one's `lookup_func`:
+The userspace version is `dpcls_lookup()`, defined in `lib/dpif-netdev.c` with its prototype in `lib/dpif-netdev-private-dpcls.h`. It runs only on a `netdev` bridge, which this lab does not build, but its inner loop is the clearest expression of the algorithm. It uses `struct netdev_flow_key`, defined in `lib/dpif-netdev-private-dpcls.h`, instead of miniflow, and its `struct dpcls_subtable` groups hold megaflows rather than OpenFlow rules. The inner loop iterates the subtables and calls each one's `lookup_func`:
 
 ```c
 PVECTOR_FOR_EACH (subtable, &cls->subtables) {

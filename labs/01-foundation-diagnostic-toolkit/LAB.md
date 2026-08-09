@@ -24,18 +24,20 @@ userspace is that every later lab in this curriculum needs a working
 Userspace is the foundation.
 
 By the end of this lab you will have compiled Open vSwitch 2.17.9 from the
-source tree at `/home/engineer/ovs_lab/ovs`, installed it into the system
+source tree at `/home/engineer/ovs`, installed it into the system
 directories, started both daemons, created your first bridge, watched that
 bridge appear as a real device in the Linux kernel, and torn everything back
 down to a clean state.
 
 ## Prerequisites and starting assumptions
 
-This lab assumes the OVS source tree is present at `/home/engineer/ovs_lab/ovs`,
+This lab assumes the OVS source tree is present at `/home/engineer/ovs`,
 checked out to the release tag `v2.17.9`. It assumes you have `sudo` rights,
 because installing into system directories and starting daemons require root.
 It assumes nothing else: in particular it does not assume a compiler is
 installed, and Experiment 1 installs one.
+
+Source citations point into the OVS source tree checked out at tag `v2.17.9`, at `/home/engineer/ovs`. Each one names the function, structure, macro, or schema column it refers to, followed by the file that holds it, so you can find it with `grep -n` regardless of which version you have checked out.
 
 ## Baseline evidence: prove the starting state
 

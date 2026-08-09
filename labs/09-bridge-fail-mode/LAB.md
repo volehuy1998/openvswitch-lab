@@ -20,6 +20,8 @@ Furthermore, we will leave the SPAN Mirror row from Phase 8 active. You will obs
 
 The full source code tour lands in section 14.
 
+Source citations point into the OVS source tree checked out at tag `v2.17.9`, at `/home/engineer/ovs`. Each one names the function, structure, macro, or schema column it refers to, followed by the file that holds it, so you can find it with `grep -n` regardless of which version you have checked out.
+
 ### Mental-model bridge
 
 | OVS construct | Cisco IOS analogue | What it represents |
@@ -644,33 +646,33 @@ $ sudo ovs-appctl bridge/dump-flows br-lab
 
 ## Section 14: Source Citation Tour
 
-This section maps the OVS `fail_mode` implementation to specific files, functions, and line ranges in Open vSwitch version `v2.17.9` source code.
+This section maps the OVS `fail_mode` implementation to the functions, structures, and schema columns that implement it, and the files that hold them, in Open vSwitch version `v2.17.9` source code.
 
-1. **Controller Table Schema**: `vswitchd/vswitch.xml:5170-5204`  
-   Documents OVSDB `Controller` connection modes, backoffs, probe intervals, and active connections.
+1. **Controller Table Schema**: the `type` column of the `Controller` table, documented in `vswitchd/vswitch.xml`.
+   Documents the distinction between primary and service OpenFlow controllers, and states that `Bridge.fail_mode` applies only to primary controllers. The separate `max_backoff` and `inactivity_probe` columns of the same table document the backoff and probe-interval settings.
 
-2. **fail_mode Schema**: `vswitchd/vswitch.xml:1272-1318`  
-   Documents OVSDB `Bridge.fail_mode` options, describing standalone and secure behaviors.
+2. **fail_mode Schema**: the `fail_mode` column of the `Bridge` table, documented in `vswitchd/vswitch.xml`.
+   Documents the `standalone` and `secure` options, and states that changing `fail_mode` while no primary controllers are configured clears the OpenFlow flow, group, and meter tables.
 
-3. **fail_mode OVSDB to ofproto Mapping**: `vswitchd/bridge.c:3975-4002`  
-   Maps database configuration settings to the in-memory ofproto bridge representations.
+3. **fail_mode OVSDB to ofproto Mapping**: `bridge_configure_remotes()` in `vswitchd/bridge.c`.
+   Maps the `Bridge.fail_mode` database column to the `OFPROTO_FAIL_STANDALONE` or `OFPROTO_FAIL_SECURE` enum value and calls `ofproto_set_fail_mode()` to push it down to the in-memory ofproto bridge representation.
 
-4. **Controller Connection Flow Wiping**: `ofproto/connmgr.c:619-623`  
-   Flushes the bridge's OpenFlow tables when a controller connection is added or removed.
+4. **Controller Connection Flow Wiping**: `connmgr_set_controllers()` in `ofproto/connmgr.c`.
+   Calls `ofproto_flush_flows()` when the presence of controllers changes, that is, when the bridge transitions between having no controllers and having at least one.
 
-5. **fail_mode Transition Flow Wiping**: `ofproto/connmgr.c:1718-1728`  
-   Wipes all dynamic OpenFlow flows when the fail mode changes while no controllers are online.
+5. **fail_mode Transition Flow Wiping**: `connmgr_set_fail_mode()` in `ofproto/connmgr.c`.
+   Calls `ofproto_flush_flows()` when the fail mode changes while no controllers are connected to the bridge.
 
-6. **Fail-Open Probe Timer Computation**: `ofproto/fail-open.c:83-106`  
-   Computes the controller disconnect threshold (3 * inactivity_probe) before triggering fail-open.
+6. **Fail-Open Probe Timer Computation**: `trigger_duration()` in `ofproto/fail-open.c`.
+   Computes the controller disconnect threshold as three times the longest primary-controller probe interval before triggering fail-open.
 
-7. **Hidden Fail-Open Flow Installation**: `ofproto/fail-open.c:158-172`  
-   Installs the userspace fail-open fallback flow (`actions=NORMAL`) when the disconnect timer fires.
+7. **Hidden Fail-Open Flow Installation**: `fail_open_add_normal_flow()` in `ofproto/fail-open.c`.
+   Installs the userspace fail-open fallback flow (`actions=NORMAL`) at `FAIL_OPEN_PRIORITY` when the disconnect timer fires.
 
-8. **Fail-Open Flow Priority**: `ofproto/fail-open.h:28-32`  
+8. **Fail-Open Flow Priority**: the `FAIL_OPEN_PRIORITY` macro in `ofproto/fail-open.h`.
    Defines the hidden fail-open flow priority `0xf0f0f0` (`15790320`).
 
-9. **bridge/dump-flows Unixctl**: `vswitchd/bridge.c:3637-3663`  
+9. **bridge/dump-flows Unixctl**: `bridge_unixctl_dump_flows()` in `vswitchd/bridge.c`.
    Implements the unixctl command `bridge/dump-flows`, exposing the hidden fail-open flows.
 
 ---

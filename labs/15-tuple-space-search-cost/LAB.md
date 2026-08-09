@@ -2,7 +2,9 @@
 
 This lab is about one algorithm: the lookup that Open vSwitch runs for every packet to decide which OpenFlow rule applies. The algorithm is called Tuple Space Search, abbreviated TSS. By the end you will have followed a single packet all the way through it, and at every step you will see two things side by side: the behavior in the running switch, captured live, and the exact place in the Open vSwitch source that implements that behavior.
 
-This lab is different from most of the others in this curriculum. The earlier labs deliberately avoided the source tree because their audience was operators. This one is the opposite. Its purpose is to explain the algorithm itself, so it points directly at the code. Every source reference uses a path relative to the Open vSwitch tree at tag `v2.17.9` and a line number, for example `lib/classifier.c:1685`. You do not need to be a C programmer to follow it. Each citation is there so that a claim about how the switch behaves can be checked against the one authoritative source: the code that runs.
+This lab is different from most of the others in this curriculum. The earlier labs deliberately avoided the source tree because their audience was operators. This one is the opposite. Its purpose is to explain the algorithm itself, so it points directly at the code. Every source reference names the function, structure, macro, or field it refers to, followed by the file that holds it, for example `find_match_wc()` in `lib/classifier.c`. You do not need to be a C programmer to follow it. Each citation is there so that a claim about how the switch behaves can be checked against the one authoritative source: the code that runs.
+
+Source citations point into the OVS source tree checked out at tag `v2.17.9`, at `/home/engineer/ovs`. So the naming convention above, function, structure, macro, or schema column, followed by the file that holds it, is what lets you find the same object with `grep -n` regardless of which version you have checked out.
 
 A companion lab, Lab 16, covers the internal organization of a subtable (how flows are stored inside one) and how the subtables are sorted, from the same TSS point of view but without source citations. Where this lab touches those topics, it does so only far enough to keep the walk coherent, and points at Lab 16 for the deeper structural detail.
 
@@ -20,7 +22,7 @@ By the end of this lab you will be able to:
 4. Explain what a hash actually is in this context, why it is computed from field values and not field names, and why the same value in two different fields produces two different hashes.
 5. Explain why rules are hashed once when you install them and packets are hashed when they arrive, and why those two hashes are built to agree.
 
-Each of these maps to a specific function in `lib/classifier.c` and `lib/classifier-private.h`, which we will read as we go.
+Each of these maps to a specific function, which we will read as we go: the classifier's lookup and insertion logic lives in lib/classifier.c, and the hashing and masking helpers it calls live in lib/classifier-private.h.
 
 ---
 
@@ -256,11 +258,11 @@ The lookup takes the second meaning as its input and returns the first meaning a
 classifier_lookup(const struct classifier *cls, ovs_version_t version,
                   struct flow *flow, struct flow_wildcards *wc)
 ```
-(`lib/classifier.c:1166`)
+(`classifier_lookup()` in `lib/classifier.c`)
 
 The `struct flow *flow` argument is the parsed packet. The whole job of the lookup is to take that one parsed packet and find which configured rule applies to it. The classifier is the bridge between the two meanings: it receives a "flow" (a packet) and returns a "flow" (a rule). Same word, opposite ends. For the rest of this lab, "the parsed packet" always means this input structure, and it has nothing to do with `add-flow`.
 
-The real work happens one function deeper, in `classifier_lookup__` at `lib/classifier.c:938`, which `classifier_lookup` calls. That is the function the following steps walk through.
+The real work happens one function deeper, in `classifier_lookup__()` in `lib/classifier.c`, which `classifier_lookup()` calls. That is the function the following steps walk through.
 
 ---
 
@@ -312,7 +314,7 @@ PVECTOR_FOR_EACH_PRIORITY (subtable, hard_pri + 1, 2, sizeof *subtable,
     ...
     match = find_match_wc(subtable, version, flow, trie_ctx, cls->n_tries, wc);
 ```
-(`lib/classifier.c:969`, and the probe call at `lib/classifier.c:975`)
+(the `PVECTOR_FOR_EACH_PRIORITY` loop and, inside it, the call to `find_match_wc()`, both in `classifier_lookup__()` in `lib/classifier.c`)
 
 This loop hands the subtables to a probe function one at a time, in the descending `max_priority` order you just read in the dump. The `hard_pri + 1` in the loop is a threshold, and it is the reason the ordering matters: it lets the walk stop as soon as no remaining subtable could possibly beat the best match already found. We return to that stopping condition in Step G. For now the point is only this: the walk visits subtables from highest `max_priority` downward, exactly as `ofproto/dump-subtables` prints them.
 
@@ -329,7 +331,7 @@ find_match_wc(const struct cls_subtable *subtable, ovs_version_t version,
               const struct flow *flow, struct trie_ctx *trie_ctx,
               unsigned int n_tries, struct flow_wildcards *wc)
 ```
-(`lib/classifier.c:1685`)
+(`find_match_wc()` in `lib/classifier.c`)
 
 The subtable is an input, not an output. The walk in Step B already picked the subtable; it hands each one in and asks a single question: does this one subtable contain a matching rule for this packet? So the direction is the opposite of a search that returns a subtable. The caller holds the subtable; the probe searches inside it.
 
@@ -343,9 +345,9 @@ hash = flow_hash_in_minimask_range(flow, &subtable->mask,
                                    &mask_offset, &basis);
 rule = find_match(subtable, version, flow, hash);
 ```
-(the hash at `lib/classifier.c:1730`, the lookup at `lib/classifier.c:1733`)
+(both calls made inside `find_match_wc()` in `lib/classifier.c`: the hash is computed by `flow_hash_in_minimask_range()`, then the candidate is looked up by `find_match()`)
 
-`flow_hash_in_minimask_range` takes the parsed packet, applies the subtable's mask to keep only the significant fields, and computes a hash of those surviving values. It does not decide whether anything matches. It produces one number. That number is then used to jump directly to a candidate rule. This is the one hash probe per subtable that replaces scanning the subtable's rules.
+`flow_hash_in_minimask_range()` takes the parsed packet, applies the subtable's mask to keep only the significant fields, and computes a hash of those surviving values. It does not decide whether anything matches. It produces one number. That number is then used to jump directly to a candidate rule. This is the one hash probe per subtable that replaces scanning the subtable's rules.
 
 You can see the effect of the mask directly in the dump. Subtable 2's mask is `dl_type=0x0000,nw_proto=0,tp_dst=0`, and that one subtable holds both `priority=150,tcp,tp_dst=22` and `priority=120,udp,tp_dst=53`. A TCP rule and a UDP rule share a subtable, because they examine the same set of fields: the L4 destination port and the protocol. The mask, the shape, is what groups rules into a subtable. The protocol values differ, the priorities differ, the actions differ, but the shape is identical, so they live together and are found by the same hash probe over the same fields.
 
@@ -374,7 +376,7 @@ FLOWMAP_FOR_EACH_MAP (map, range) {
     flow_u64 += MAP_T_BITS;
 }
 ```
-(`lib/classifier-private.h:284` through `291`, the core fold at `lib/classifier-private.h:288`)
+(the nested `FLOWMAP_FOR_EACH_MAP` and `MAP_FOR_EACH_INDEX` loops inside `flow_hash_in_minimask_range()` in `lib/classifier-private.h`, with the core fold at the `hash = hash_add64(hash, flow_u64[idx] & *p++)` statement inside them)
 
 Three things are visible in that one central line, `hash = hash_add64(hash, flow_u64[idx] & *p++)`.
 
@@ -384,7 +386,7 @@ Second, the mask is applied right here, fused into the hashing, by the bitwise A
 
 Third, position is carried by the order of folding. `hash_add64` combines the running `hash` with the new masked word using arithmetic that mixes multiply, add, and bit rotation, and the loop folds each significant word in a fixed index order. Because each word is folded into the accumulating number, a value folded first is weighted differently from the same value folded second. That is how "value in the `nw_src` slot" ends up different from "value in the `nw_dst` slot" even when the value is identical. The order of folding is the position.
 
-A useful way to picture the arithmetic without the real mixing function: imagine `total = total * 31 + value`, applied to each significant field in fixed order. Feed in 10.0.15.1 then 10.0.15.2, and you get one number. Feed in 10.0.15.2 then 10.0.15.1, and because the first value was multiplied one more time than the second, you get a different number. `hash_add64` is a stronger version of the same idea. The loop finishes with `hash_finish` at `lib/classifier-private.h:295`, which does a final mixing pass and returns the 32-bit result.
+A useful way to picture the arithmetic without the real mixing function: imagine `total = total * 31 + value`, applied to each significant field in fixed order. Feed in 10.0.15.1 then 10.0.15.2, and you get one number. Feed in 10.0.15.2 then 10.0.15.1, and because the first value was multiplied one more time than the second, you get a different number. `hash_add64` is a stronger version of the same idea. The loop finishes with the call to `hash_finish()` that closes `flow_hash_in_minimask_range()` in `lib/classifier-private.h`, which does a final mixing pass and returns the 32-bit result.
 
 Two more details from the same code matter. The loop walks only the significant words, because `MAP_FOR_EACH_INDEX (idx, map)` iterates just the indices the mask marks as present. Wildcarded fields are never touched, so a subtable that examines only `nw_src` hashes only `nw_src`. And the `range`, `offset`, and `basis` arguments let the hash be computed in segments and continued, which is the staged early exit the probe uses to bail out before hashing the whole packet when an early segment already rules the subtable out.
 
@@ -416,9 +418,9 @@ find_match(const struct cls_subtable *subtable, ovs_version_t version,
     return NULL;
 }
 ```
-(`lib/classifier.c:1663` through `1682`)
+(the whole body of `find_match()` in `lib/classifier.c`)
 
-The `CMAP_FOR_EACH_WITH_HASH` at `lib/classifier.c:1668` uses the hash to reach one bucket, not to scan all rules. Then `miniflow_and_mask_matches_flow` at `lib/classifier.c:1669` compares the packet's masked values against the candidate rule's stored values, field by field, over exactly the fields the mask marks. This is the collision guard. The hash makes the search fast; this comparison makes the answer correct. If the candidate confirms, the rule is returned. If the bucket holds nothing that confirms, the function returns `NULL` and the walk moves to the next subtable.
+The `CMAP_FOR_EACH_WITH_HASH` loop that opens `find_match()` uses the hash to reach one bucket, not to scan all rules. Then the `miniflow_and_mask_matches_flow()` call inside that loop compares the packet's masked values against the candidate rule's stored values, field by field, over exactly the fields the mask marks. This is the collision guard. The hash makes the search fast; this comparison makes the answer correct. If the candidate confirms, the rule is returned. If the bucket holds nothing that confirms, the function returns `NULL` and the walk moves to the next subtable.
 
 Note what the function returns: a rule, specifically a `const struct cls_match *`, which is the classifier's internal node for a rule. The subtable is not returned. The subtable was the container being searched. The output is one rule found inside it, or nothing.
 
@@ -436,20 +438,20 @@ Read the insertion path. When a rule is added, the classifier hashes the rule's 
 hash = minimatch_hash_range(&rule->match, subtable->index_maps[i],
                             &mask_offset, &basis);
 ```
-(`lib/classifier.c:550`)
+(the call to `minimatch_hash_range()` that opens the insertion path inside `classifier_replace()` in `lib/classifier.c`)
 
 ```c
 n_rules = cmap_insert(&subtable->rules, &new->cmap_node, hash);
 ```
-(`lib/classifier.c:581`)
+(the later `cmap_insert()` call, in the same function, `classifier_replace()` in `lib/classifier.c`, that files the rule into the subtable under the hash just computed)
 
-The hash for insertion is computed by `minimatch_hash_range` at `lib/classifier-private.h:350`, and the hash for lookup by `flow_hash_in_minimask_range` at `lib/classifier-private.h:272`. These are two functions, one for a stored rule and one for an arriving packet. They are deliberately built to produce the same number for the same masked values. The source states this directly in the comment on `minimatch_hash_range`:
+The hash for insertion is computed by `minimatch_hash_range()`, and the hash for lookup by `flow_hash_in_minimask_range()`; both are defined next to each other in `lib/classifier-private.h`. These are two functions, one for a stored rule and one for an arriving packet. They are deliberately built to produce the same number for the same masked values. The source states this directly in the comment that immediately precedes the definition of `minimatch_hash_range()`:
 
 ```c
 /* The hash values returned by this function are the same as those returned by
  * flow_hash_in_minimask_range(), only the form of the arguments differ. */
 ```
-(`lib/classifier-private.h:347` through `348`)
+(the doc comment on `minimatch_hash_range()` in `lib/classifier-private.h`)
 
 That agreement is the whole mechanism. A rule installed as `nw_src=10.0.15.1`, hashed over the `nw_src` position at insertion, produces some number N and is filed in bucket N. A packet with `nw_src=10.0.15.1`, hashed over the same position at lookup, produces the same number N and lands in bucket N. They meet.
 
@@ -554,14 +556,14 @@ The walk does not stop at the first subtable that produces a rule. It records th
 hard = match;
 hard_pri = hard->priority;
 ```
-(`lib/classifier.c:989`)
+(the `hard = match; hard_pri = hard->priority;` assignment inside the main loop of `classifier_lookup__()` in `lib/classifier.c`)
 
 `hard` is the best certain match so far, and `hard_pri` is its priority. This is where the `hard_pri + 1` threshold in the walk loop from Step B comes from. After recording a match, the walk continues only into subtables whose `max_priority` could still exceed `hard_pri`. As soon as the next subtable's `max_priority` is too low to beat the best in hand, the walk stops, because no rule it could find there would win. That early stop is the one efficiency the priority ordering buys. Without it, every lookup would have to probe every subtable. When the walk finishes, the best rule is returned:
 
 ```c
 return hard ? hard->cls_rule : NULL;
 ```
-(`lib/classifier.c:1019`)
+(the `return hard ? hard->cls_rule : NULL;` statement that closes the common case of `classifier_lookup__()` in `lib/classifier.c`)
 
 Notice the unwrapping here. Step E said the probe returns a `cls_match`, the internal node. The outer lookup dereferences its `cls_rule` pointer and returns that, the public handle the rest of the switch holds. The internal node was the search result; the public rule is what the caller wanted.
 
@@ -603,7 +605,7 @@ Datapath actions: 3
 
 This time the packet matched `ip,nw_dst=10.0.15.2, priority 250` in subtable 1. Read the `Megaflow:` line and compare it with the first trace. It now names both `nw_src=10.0.15.64/26` and `nw_dst=10.0.15.2`. The `nw_dst` term is the field of the rule that won. The `nw_src` term is the evidence that the walk had to examine subtable 0 first: to rule out subtable 0, it had to look at the packet's source address.
 
-The source address in that term is written as a prefix, `10.0.15.64/26`, not as the exact address `10.0.15.99` the packet carried. That prefix comes from a trie. A trie is a tree structure, one branch per bit of the address, that lets the classifier reason about address prefixes without examining every source rule one at a time. Open vSwitch builds one of these tries for the IPv4 source field and one for the IPv4 destination field on every table automatically; you do not configure anything to get them. The default set is defined at `ofproto/ofproto.c:81` as `{ MFF_IPV4_DST, MFF_IPV4_SRC }` and installed on each table at `ofproto/ofproto.c:9158`. Its effect here is exactly the `/26`: to decide that no source rule in subtable 0 matched `10.0.15.99`, the walk did not need to pin down all 32 bits of the source address, only enough of the leading bits to fall outside the addresses the source rules cover, which the trie determined was the first 26 bits. So the megaflow records `nw_src=10.0.15.64/26`, the range the answer actually depended on, rather than the single exact address. The megaflow is therefore wider than the first trace's, and the extra width is the fingerprint of the extra subtable the walk touched. The walk examined subtable 0, found no source match, moved to subtable 1, found the destination match at priority 250, and stopped there because no lower subtable can beat 250.
+The source address in that term is written as a prefix, `10.0.15.64/26`, not as the exact address `10.0.15.99` the packet carried. That prefix comes from a trie. A trie is a tree structure, one branch per bit of the address, that lets the classifier reason about address prefixes without examining every source rule one at a time. Open vSwitch builds one of these tries for the IPv4 source field and one for the IPv4 destination field on every table automatically; you do not configure anything to get them. The default set is the file-scope `default_prefix_fields` array in `ofproto/ofproto.c`, defined as `{ MFF_IPV4_DST, MFF_IPV4_SRC }`, and it is installed on each table by the call to `classifier_set_prefix_fields()` inside `oftable_init()` in the same file. Its effect here is exactly the `/26`: to decide that no source rule in subtable 0 matched `10.0.15.99`, the walk did not need to pin down all 32 bits of the source address, only enough of the leading bits to fall outside the addresses the source rules cover, which the trie determined was the first 26 bits. So the megaflow records `nw_src=10.0.15.64/26`, the range the answer actually depended on, rather than the single exact address. The megaflow is therefore wider than the first trace's, and the extra width is the fingerprint of the extra subtable the walk touched. The walk examined subtable 0, found no source match, moved to subtable 1, found the destination match at priority 250, and stopped there because no lower subtable can beat 250.
 
 Together the two traces show the whole of Step G. When the answer is high priority and early, the walk stops fast and the megaflow is narrow. When the top subtables miss, the walk examines them, moves down, and the megaflow records every subtable it had to touch on the way to the winner.
 
@@ -613,7 +615,7 @@ Together the two traces show the whole of Step G. When the answer is high priori
 
 The claim that the `/26` in the second trace comes from the source trie is worth proving rather than taking on trust. The trie can be turned off for a table, and when it is, the megaflow term for the source address should widen from a prefix to the full exact address. If it does, the trie was what produced the prefix.
 
-The trie on the IPv4 source and destination fields is on by default, as Step G explained. To turn it off for table 0, attach a `Flow_Table` record whose `prefixes` column is the single value `none`. The literal string `none` is the switch that disables prefix tracking for that table. Note that an empty list is not the same thing: an empty `prefixes` list falls back to the default, which leaves the tries on. Only `none` disables them (`vswitchd/bridge.c:4073`).
+The trie on the IPv4 source and destination fields is on by default, as Step G explained. To turn it off for table 0, attach a `Flow_Table` record whose `prefixes` column is the single value `none`. The literal string `none` is the switch that disables prefix tracking for that table. Note that an empty list is not the same thing: an empty `prefixes` list falls back to the default, which leaves the tries on. Only `none` disables them: `bridge_configure_tables()` in `vswitchd/bridge.c` checks each configured prefix name with `strcmp(name, "none") == 0` and, only on that exact match, clears `use_default_prefixes` and breaks out with zero prefix fields.
 
 ```bash
 $ sudo ovs-vsctl -- --id=@ft create Flow_Table name=table0 prefixes=none -- set Bridge br-tss flow_tables:0=@ft
@@ -720,15 +722,15 @@ No output. The machine is clean.
 
 ## Summary: the algorithm in one page
 
-A packet arrives and is parsed into a fixed structure, the parsed packet, with a slot for every possible field. That structure, not any rule, is the input to the lookup, `classifier_lookup` at `lib/classifier.c:1166`, calling the real body `classifier_lookup__` at `lib/classifier.c:938`.
+A packet arrives and is parsed into a fixed structure, the parsed packet, with a slot for every possible field. That structure, not any rule, is the input to the lookup, the public entry point `classifier_lookup()` in `lib/classifier.c`, which calls the real body `classifier_lookup__()` in the same file.
 
 The rules are grouped into subtables by shape. Every rule that examines the same set of fields shares one mask and lives in one subtable, which is a hash table. The number of subtables is the number of distinct shapes, which the dump reported as `8 rules in 4 subtables`.
 
-The lookup walks the subtables in descending `max_priority` order, the loop at `lib/classifier.c:969`. For each subtable it applies that subtable's mask to the packet and hashes the significant fields in one fused step, `flow_hash_in_minimask_range` at `lib/classifier-private.h:272`, with the mask AND folded into the hash at `lib/classifier-private.h:288`. The hash is a 32-bit number that selects a bucket; it is computed from field values folded in fixed positional order, so the same value in a different field yields a different number.
+The lookup walks the subtables in descending `max_priority` order, driven by the `PVECTOR_FOR_EACH_PRIORITY` loop inside `classifier_lookup__()`. For each subtable it applies that subtable's mask to the packet and hashes the significant fields in one fused step inside `flow_hash_in_minimask_range()` in `lib/classifier-private.h`, with the mask AND folded directly into the `hash_add64()` call at the core of that function's loop. The hash is a 32-bit number that selects a bucket; it is computed from field values folded in fixed positional order, so the same value in a different field yields a different number.
 
-That hash lands the search on a candidate, `find_match` at `lib/classifier.c:1663`, and an exact masked-field comparison confirms it, `miniflow_and_mask_matches_flow` at `lib/classifier.c:1669`, guarding against a hash collision. The rules were hashed once at install time by `minimatch_hash_range`, `lib/classifier.c:550` and `:581`, using a function built to agree with the lookup hash, `lib/classifier-private.h:347` through `348`, which is why a packet finds the rule you installed.
+That hash lands the search on a candidate inside `find_match()` in `lib/classifier.c`, and an exact masked-field comparison made by `miniflow_and_mask_matches_flow()`, called from within `find_match()`, confirms it and guards against a hash collision. The rules were hashed once at install time: `classifier_replace()` in `lib/classifier.c` calls `minimatch_hash_range()` to compute the hash and then `cmap_insert()` to file the rule under it. `minimatch_hash_range()` is defined in `lib/classifier-private.h` right next to `flow_hash_in_minimask_range()`, and its doc comment states plainly that the two are built to agree, which is why a packet finds the rule you installed.
 
-The walk keeps the best match so far, `lib/classifier.c:989`, and stops as soon as no remaining subtable's `max_priority` can beat it, then returns the winning rule, `lib/classifier.c:1019`. The two traces made that visible: a high early match gives a narrow megaflow, and a miss in the top subtables widens the megaflow to record every subtable the walk had to examine.
+The walk keeps the best match so far in the `hard = match; hard_pri = hard->priority;` assignment inside `classifier_lookup__()`, and stops as soon as no remaining subtable's `max_priority` can beat it, then returns the winning rule from the `return hard ? hard->cls_rule : NULL;` statement that closes the same function. The two traces made that visible: a high early match gives a narrow megaflow, and a miss in the top subtables widens the megaflow to record every subtable the walk had to examine.
 
 That is the whole trade TSS makes. Instead of comparing a packet against every rule, it does one hash probe per distinct mask, and it uses priority ordering to stop early. The cost per packet is the number of subtables walked, not the number of rules installed.
 

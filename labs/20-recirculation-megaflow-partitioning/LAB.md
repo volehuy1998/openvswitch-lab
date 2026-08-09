@@ -4,7 +4,7 @@ This is the third lab in the connection tracking arc, and it turns the lens arou
 
 The single mechanism behind every answer is recirculation. When a packet hits `ct()`, the datapath cannot finish the job in one pass. It freezes the packet, hands it to the connection tracker, and then re-injects it into the pipeline to continue with the answer attached. Each re-injection is named by a number the switch invents, the `recirc_id`, and it is that number, together with the `ct_state` bits, that slices one logical connection into the multiple megaflows you saw hints of in Lab 18. This lab makes that slicing explicit and reads it out of the live cache, the debug log, and the OVS source.
 
-Everything below is a live capture from the switch on this machine at OVS 2.17.9. Source citations point into the OVS source tree checked out at tag v2.17.9. Paths are given relative to the tree, for example `ofproto/ofproto-dpif-rid.h:35`.
+Everything below is a live capture from the switch on this machine at OVS 2.17.9. Source citations point into the OVS source tree checked out at tag v2.17.9. Paths are given relative to the tree, and a citation names the function, structure, or macro it refers to, for example `struct frozen_state` in `ofproto/ofproto-dpif-rid.h`.
 
 This lab depends on three earlier ones. From Lab 11 you need the idea of the slow path: a cache miss punts the first packet of a flow up to `ovs-vswitchd`, which runs the pipeline and installs a megaflow. From Labs 12 and 15 you need the megaflow itself: a key, a mask, and an action list cached in the kernel. From Lab 18 you need the `ct_state` bits and the stateful firewall pipeline, which this lab reuses without re-deriving. If any of those is not fresh, read them first.
 
@@ -32,7 +32,7 @@ That is the whole lab in one sentence. A `ct()` action forces the pipeline to sp
 
 ## The ct_state bits, recalled from Lab 18
 
-You will read `ct_state` masks in hexadecimal throughout this lab, so keep the bit values in view. They are defined by the `CS_STATES` macro in `lib/packets.h`, at `lib/packets.h:904`:
+You will read `ct_state` masks in hexadecimal throughout this lab, so keep the bit values in view. They are defined by the `CS_STATES` macro in `lib/packets.h`:
 
 ```text
 +new   NEW          bit 0    value 0x01   part of a new connection, not yet established
@@ -268,7 +268,7 @@ Datapath actions: ct(commit,zone=1),3
 
 Three words in this trace name the three phases of recirculation, and they are worth pinning down because the rest of the lab uses them constantly.
 
-The freeze happens at table 10 when the packet reaches `ct(table=20,zone=1)`. The trace prints "A clone of the packet is forked to recirculate. The forked pipeline will be resumed at table 20." That is not narration added for the trace; it is a message the translator emits from the real code path. The function `compose_recirculate_and_fork`, at `ofproto/ofproto-dpif-xlate.c:5198`, sets `ctx->freezing = true` and calls `finish_freezing__`, which builds a checkpoint of the packet's pipeline state and allocates a `recirc_id` to name it. Freezing is the general act of halting translation so it can be resumed; recirculation is freezing used to re-enter the datapath.
+The freeze happens at table 10 when the packet reaches `ct(table=20,zone=1)`. The trace prints "A clone of the packet is forked to recirculate. The forked pipeline will be resumed at table 20." That is not narration added for the trace; it is a message the translator emits from the real code path. The function `compose_recirculate_and_fork()` in `ofproto/ofproto-dpif-xlate.c` sets `ctx->freezing = true` and calls `finish_freezing__`, which builds a checkpoint of the packet's pipeline state and allocates a `recirc_id` to name it. Freezing is the general act of halting translation so it can be resumed; recirculation is freezing used to re-enter the datapath.
 
 The fork is the "clone" language. The current pass ends here, its work reduced to the `Datapath actions` line at the bottom of the first block: `ct(zone=1),recirc(0x3)`. Read that as an instruction to the datapath: send this packet to the connection tracker in zone 1, then re-inject it under `recirc_id` 0x3. Nothing after the `ct()` in the original action list runs in this pass; it has been deferred to the resumed pass.
 
@@ -276,7 +276,7 @@ The word `drop` printed just after each `ct(...)` line (at table 10 in the first
 
 The thaw is the second block, introduced by the word `thaw` and "Resuming from table 20." The packet re-enters the pipeline, no longer at table 0 but at the table the freeze recorded, table 20, carrying the connection tracker's answer as `ct_state=new|trk`. From there it runs the deferred work: it matches the priority 110 new-and-permitted rule, commits, and forwards.
 
-Now read the two lines that reveal what the freeze carried across. Look at the first block's second message: "Sets the packet to an untracked state, and clears all the conntrack fields," emitted from `ofproto/ofproto-dpif-xlate.c:6470`. The connection state is wiped at the freeze. Yet look at the resumed `Flow:` line after the thaw: it still reads `reg14=0x1`. The register you loaded in table 0, before the freeze, survived into the resumed pass. The `ct_state`, by contrast, was cleared and then freshly re-attached by the lookup as `new|trk`. One field survived the freeze and one did not, and the next experiment shows in the source exactly why.
+Now read the two lines that reveal what the freeze carried across. Look at the first block's second message: "Sets the packet to an untracked state, and clears all the conntrack fields," emitted from `compose_conntrack_action()` in `ofproto/ofproto-dpif-xlate.c`. The connection state is wiped at the freeze. Yet look at the resumed `Flow:` line after the thaw: it still reads `reg14=0x1`. The register you loaded in table 0, before the freeze, survived into the resumed pass. The `ct_state`, by contrast, was cleared and then freshly re-attached by the lookup as `new|trk`. One field survived the freeze and one did not, and the next experiment shows in the source exactly why.
 
 Each block also ends in a `Megaflow:` line, and it is worth one sentence now because Experiment 3 turns it into the main event. The `Megaflow:` line is the trace predicting the cached kernel rule this pass would create: it lists only the fields that rule would match on, with everything else wildcarded. The first block predicts a pre-conntrack entry keyed on `ct_state=-trk`, and the second a post-conntrack entry keyed on `ct_state=+new-est+trk`. When you dump the real datapath cache in Experiment 3, you will find these same two shapes as actual entries.
 
@@ -288,7 +288,7 @@ One last detail, which the next experiments will make into a theme. This trace a
 
 The freeze must save enough of the packet's pipeline state to resume it faithfully, and no more. Exactly what it saves is a C struct, and reading it explains Experiment 1's observation that `reg14` survived while `ct_state` did not.
 
-The checkpoint is `struct frozen_state`, at `ofproto/ofproto-dpif-rid.h:145`:
+The checkpoint is `struct frozen_state` in `ofproto/ofproto-dpif-rid.h`:
 
 ```c
 struct frozen_state {
@@ -319,7 +319,7 @@ struct frozen_state {
 
 If you do not read C, a `struct` is simply a named bundle of fields, like one row of a form with a labelled box for each value; the lines inside the braces are the boxes. The word before each box name is its data type and can be skimmed: `uint8_t` is a small integer, `bool` is a true/false flag, `size_t` is a length, and a name with a `*` (like `uint8_t *stack`) is a pointer, a reference to data stored elsewhere. The `/* ... */` pieces are comments. You do not need to decode every box; only a few carry the lesson, and the rest are bookkeeping the switch needs but you can skip.
 
-The three boxes that matter here are these. The `table_id` is why the thaw resumed at table 20 rather than table 0: the freeze recorded which table to continue from. The `ofpacts` are the deferred actions, the work that had not yet run when the packet froze. And the flow's own field values are in the nested `struct frozen_metadata`. The remaining boxes are the switch's internal accounting for the resumed pass: `ofproto_uuid` and `xport_uuid` identify the bridge and the ingress port to resume on, `stack` and `action_set` hold OpenFlow scratch state, `mirrors` remembers which port mirrors already fired, `was_mpls` and `conntracked` are flags about what happened before the freeze, and `userdata` carries an optional controller cookie. None of them change the story of what survives the freeze; that story lives entirely in the nested metadata bundle, at `ofproto/ofproto-dpif-rid.h:105`:
+The three boxes that matter here are these. The `table_id` is why the thaw resumed at table 20 rather than table 0: the freeze recorded which table to continue from. The `ofpacts` are the deferred actions, the work that had not yet run when the packet froze. And the flow's own field values are in the nested `struct frozen_metadata`. The remaining boxes are the switch's internal accounting for the resumed pass: `ofproto_uuid` and `xport_uuid` identify the bridge and the ingress port to resume on, `stack` and `action_set` hold OpenFlow scratch state, `mirrors` remembers which port mirrors already fired, `was_mpls` and `conntracked` are flags about what happened before the freeze, and `userdata` carries an optional controller cookie. None of them change the story of what survives the freeze; that story lives entirely in the nested metadata bundle, `struct frozen_metadata` in `ofproto/ofproto-dpif-rid.h`:
 
 ```c
 struct frozen_metadata {
@@ -365,9 +365,9 @@ Notice what is wildcarded. The pre-conntrack flow's Ethernet and IPv4 fields are
 
 ## Experiment 4: recirc_id 0 versus a continuation, and who chooses it
 
-The `recirc_id` is the single most important number in this lab, so it is worth being precise about what it is, what the value 0 means, and crucially, who assigns it. The authority for all of this is the long comment at the head of `ofproto/ofproto-dpif-rid.h`, titled "Freezing and recirculation" at `ofproto/ofproto-dpif-rid.h:35`. Two of its sentences settle the matter.
+The `recirc_id` is the single most important number in this lab, so it is worth being precise about what it is, what the value 0 means, and crucially, who assigns it. The authority for all of this is the long comment titled "Freezing and recirculation" that precedes `struct frozen_metadata` at the head of `ofproto/ofproto-dpif-rid.h`. Two of its sentences settle the matter.
 
-The first, at `ofproto/ofproto-dpif-rid.h:54`, is:
+The first, from the comment's "Data path and user space interface" subsection, is:
 
 ```text
  * datapath it is assigned with recirc_id 0, which indicates no recirculation.
@@ -377,13 +377,13 @@ A word on "continuation," since it carries the rest of the lab and it is program
 
 So `recirc_id` 0 is not a real continuation; it is the reserved value meaning "this packet has not been recirculated." That is why both pre-conntrack flows in Experiment 3 matched `recirc_id(0)`: they match freshly arrived packets. Every nonzero `recirc_id` names one specific frozen continuation.
 
-The second, at `ofproto/ofproto-dpif-rid.h:55`, is:
+The second, from the same subsection, is:
 
 ```text
  * Recirc_ids are managed by the user space, opaque to the datapath.
 ```
 
-This is the sentence that catches most people out. The `recirc_id` is chosen by `ovs-vswitchd` in userspace, not by the kernel and not by you. You never write a `recirc_id` in a flow rule; the translator invents one every time it needs to name a continuation, and the kernel treats it as an opaque token to look up. The allocation happens in `recirc_alloc_id_ctx`, at `ofproto/ofproto-dpif-rid.c:278`, which the freeze calls to turn a `frozen_state` into a number.
+This is the sentence that catches most people out. The `recirc_id` is chosen by `ovs-vswitchd` in userspace, not by the kernel and not by you. You never write a `recirc_id` in a flow rule; the translator invents one every time it needs to name a continuation, and the kernel treats it as an opaque token to look up. The allocation happens in `recirc_alloc_id_ctx()` in `ofproto/ofproto-dpif-rid.c`, which the freeze calls to turn a `frozen_state` into a number.
 
 You already have the proof in hand. In Experiment 1, the hypothetical trace of A's packet allocated `recirc_id(0x3)`. In Experiment 3, the real packet along the identical path was handled with `recirc_id(0x1)`. Same packet, same pipeline, two different `recirc_id` values, because the number is not derived from the packet at all. It is a name handed out for a continuation context at the moment that context is created. Contrast this with the `ct_zone`, which is 1 in every capture because you chose it and wrote it into the `ct()` action. The zone is yours; the `recirc_id` is the switch's.
 
@@ -466,7 +466,7 @@ Datapath actions: 3
 
 The packet now recirculates twice, and the two recirculations chain. The first `ct()` in table 10 froze the packet and named the continuation `recirc(0x6)`; the datapath action for the first pass is `ct(zone=1),recirc(0x6)`. The packet thaws at `recirc_id=0x6` with `ct_zone=1`, runs table 20's commit, and reaches table 30, where the second `ct()` freezes it again and names a new continuation, `recirc(0x7)`. The datapath action for that middle pass is `ct(commit,zone=1),ct(zone=2),recirc(0x7)`: it finishes the first zone's commit, sends the packet into the second zone, and re-injects it under 0x7. The packet thaws a second time at `recirc_id=0x7`, now with `ct_zone=2`, and finally forwards.
 
-Two `ct()` calls, two freezes, two `recirc_id` values, one chained after the other. This is the same recirculation mechanism from Experiment 1, simply applied twice, and it is why Lab 19's dual-zone connection produced a chain of datapath flows rather than a pair: each `ct()` adds one link, one pre-to-post boundary, to the chain. There is a hard ceiling on how deep this can go; the datapath limits nesting to prevent an accidental infinite loop of recirculations, as the header comment notes at `ofproto/ofproto-dpif-rid.h:66`. The header comment states the rule but not the number. The number lives in the translator: a single packet may be resubmitted and recirculated at most `MAX_DEPTH` times, defined as 64 at `ofproto/ofproto-dpif-xlate.c:89`, and when a packet exceeds it the translation aborts with the error "over max translation depth 64", enforced at `ofproto/ofproto-dpif-xlate.c:4529`. Sixty-four is far more than any sane pipeline needs (this lab's deepest chain is two), so you will never hit it by design; it exists purely as a backstop against a flow table that accidentally recirculates a packet forever. Restore table 30 before continuing:
+Two `ct()` calls, two freezes, two `recirc_id` values, one chained after the other. This is the same recirculation mechanism from Experiment 1, simply applied twice, and it is why Lab 19's dual-zone connection produced a chain of datapath flows rather than a pair: each `ct()` adds one link, one pre-to-post boundary, to the chain. There is a hard ceiling on how deep this can go; the "Data path and user space interface" subsection of the same header comment that precedes `struct frozen_metadata` in `ofproto/ofproto-dpif-rid.h` notes that a RECIRC action can be nested but "datapath implementation limits the number of nested recirculations to prevent unreasonable nesting depth or infinite loop." The header comment states the rule but not the number. The number lives in the translator: a single packet may be resubmitted and recirculated at most as many times as the `MAX_DEPTH` macro in `ofproto/ofproto-dpif-xlate.c` defines, which is 64, and when a packet exceeds it the translation aborts with the error "over max translation depth 64", a check made by `xlate_resubmit_resource_check()` in the same file. Sixty-four is far more than any sane pipeline needs (this lab's deepest chain is two), so you will never hit it by design; it exists purely as a backstop against a flow table that accidentally recirculates a packet forever. Restore table 30 before continuing:
 
 ```bash
 $ sudo ovs-ofctl del-flows br-ct "table=30"
@@ -479,7 +479,7 @@ $ sudo ovs-ofctl add-flow br-ct "table=30,priority=100,ip,dl_dst=00:00:00:00:00:
 
 ## Experiment 8: the recirc_id pool and why the numbers stay small
 
-Across every capture so far the `recirc_id` values have been small: 0x1 through 0x7. That is not a coincidence, and understanding why closes the loop on where these numbers come from. The allocator draws from a pool defined in `ofproto/ofproto-dpif-rid.c`, and the pool reserves a block of low numbers for fast static allocation, at `ofproto/ofproto-dpif-rid.c:39`. "Static" here means these low ids are a fixed, pre-reserved range the allocator hands out directly, without going through the slower general-purpose id path used once that range is exhausted; it is why the first thousand-odd recirculations on a fresh daemon get simple ascending numbers:
+Across every capture so far the `recirc_id` values have been small: 0x1 through 0x7. That is not a coincidence, and understanding why closes the loop on where these numbers come from. The allocator draws from a pool defined in `ofproto/ofproto-dpif-rid.c`, and the pool reserves a block of low numbers for fast static allocation, sized by the `RECIRC_POOL_STATIC_IDS` macro in that file. "Static" here means these low ids are a fixed, pre-reserved range the allocator hands out directly, without going through the slower general-purpose id path used once that range is exhausted; it is why the first thousand-odd recirculations on a fresh daemon get simple ascending numbers:
 
 ```c
 #define RECIRC_POOL_STATIC_IDS 1024
@@ -489,7 +489,7 @@ Fresh continuations are handed the next free id from the low end of this range, 
 
 The proof that the pool is per-daemon and not tied to the packet is what happens across a restart. During the authoring of this lab, a daemon that had been running for a while and had already allocated many ids handled the very same first ping from A to B with high-numbered continuations in the 0x3a range, rather than the low numbers you see here. That earlier value is a recollection from the authoring session and is not a captured line in this document, so do not treat the specific 0x3a as reproducible; treat only what the captures show. And the captures do show the decisive half of the argument: this lab's runs, taken on a freshly restarted daemon, consistently begin allocation at the low end, `recirc(0x1)` and `recirc(0x2)` for the first ping, exactly as `RECIRC_POOL_STATIC_IDS` predicts for a clean pool. Put together, the source-defined low pool plus the observed low starting numbers make the point: the number attached to a packet's recirculation is a property of the running daemon's allocation history, not of the packet. This is the same lesson as Experiment 4, now seen from the allocator's side: you cannot predict a `recirc_id`, only observe it.
 
-The header comment adds the lifecycle detail that Experiment 9 will demonstrate live. It says, at `ofproto/ofproto-dpif-rid.h:79`, that when OpenFlow tables change in a way that affects the recirculation flows, "new recirculation ID with new metadata and actions is allocated and the old one is timed out." A `recirc_id` is not permanent. It is created with a continuation and reclaimed when that continuation is no longer needed.
+The header comment adds the lifecycle detail that Experiment 9 will demonstrate live. Its "User space recirculation context" subsection says that when OpenFlow tables change in a way that affects the recirculation flows, "new recirculation ID with new metadata and actions is allocated and the old one is timed out." A `recirc_id` is not permanent. It is created with a continuation and reclaimed when that continuation is no longer needed.
 
 ---
 

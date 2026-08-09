@@ -10,6 +10,8 @@ If you have configured IGMP snooping on a Cisco Catalyst switch (`ip igmp snoopi
 
 Open vSwitch implements this entire L2 multicast optimization pipeline in software. It provides the same basic snooping behavior: enabling `mcast_snooping_enable` allows the switch to build an in-memory Multicast Database (MDB), prune registered multicast streams so they are sent only to joined host ports, and flood unregistered or broadcast multicast groups by default.
 
+Source citations point into the OVS source tree checked out at tag `v2.17.9`, at `/home/engineer/ovs`. Each one names the function, structure, macro, or schema column it refers to, followed by the file that holds it, so you can find it with `grep -n` regardless of which version you have checked out.
+
 ```
 ! Cisco IOS                                      # Open vSwitch
 ip igmp snooping                                 ovs-vsctl set Bridge br-lab mcast_snooping_enable=true
@@ -471,22 +473,22 @@ Notice:
 
 ## Section 12: Source Citation Tour
 
-This section maps the OVS Multicast Snooping implementation to specific files, functions, and line ranges in Open vSwitch version `v2.17.9` source code.
+This section maps the OVS Multicast Snooping implementation to specific files and named functions, structures, and schema columns in Open vSwitch version `v2.17.9` source code.
 
-1. **Snooping Enable Schema**: `vswitchd/vswitch.xml:1627-1640`  
-   Defines the `Bridge.mcast_snooping_enable` column, describing how it activates L2 multicast filtering.
+1. **Snooping Enable Schema**: the `mcast_snooping_enable` column of the `Bridge` table, defined in `vswitchd/vswitch.xml`.  
+   Describes how setting this column activates L2 multicast filtering.
 
-2. **Multicast database schema controls**: `vswitchd/vswitch.xml:1456-1483`  
-   Defines individual multicast tuning parameters: `mcast-snooping-aging-time`, `mcast-snooping-table-size`, and `mcast-snooping-disable-flood-unregistered`.
+2. **Multicast database schema controls**: the `mcast-snooping-aging-time`, `mcast-snooping-table-size`, and `mcast-snooping-disable-flood-unregistered` keys of the `Bridge` table's `other_config` column, defined in `vswitchd/vswitch.xml`.  
+   Defines these three individual multicast tuning parameters.
 
 3. **Core IGMP parsing and database storage**: `lib/mcast-snooping.c`  
    Implements the core multicast database datastructures, packet parser functions, dynamic aging, and group insertion utilities.
 
-4. **Forwarding decision logic**: `ofproto/ofproto-dpif-xlate.c:2746-2810`  
-   Contains the translation pipeline logic where OVS evaluates multicast destinations, matches active MDB entries, and decides whether to prune or flood.
+4. **Forwarding decision logic**: the multicast branch of `xlate_normal()` in `ofproto/ofproto-dpif-xlate.c`.  
+   Contains the translation pipeline logic where OVS calls `mcast_snooping_lookup4()` or `mcast_snooping_lookup()` to check for an active MDB entry matching the destination group, then either forwards to the learned member ports or, when `mcast_snooping_flood_unreg()` allows it, floods the frame.
 
-5. **mdb/show Registration**: `ofproto/ofproto-dpif.c:6589`  
-   Registers the `mdb/show` unixctl command with the OVS daemon framework.
+5. **mdb/show Registration**: `ofproto_unixctl_mcast_snooping_show()` in `ofproto/ofproto-dpif.c`.  
+   Implements the `mdb/show` unixctl command, registered with the OVS daemon framework by `ofproto_unixctl_init()`.
 
 ---
 

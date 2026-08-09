@@ -4,7 +4,7 @@ This lab is the first of a short arc on connection tracking, usually written `co
 
 By the end you will have hand written an OpenFlow pipeline that lets host A open a connection to host B, automatically lets B's replies come back, and refuses any connection that B tries to open on its own. That single behavior, "replies are allowed but unsolicited traffic is not," is the whole point of a stateful firewall, and you will see it decided packet by packet from live counters, from the conntrack table, and from the datapath cache.
 
-Everything below is a live capture from the switch on this machine at OVS 2.17.9. Source citations point into the OVS source tree checked out at tag v2.17.9. Paths are given relative to the tree, for example `lib/packets.h:904`.
+Everything below is a live capture from the switch on this machine at OVS 2.17.9. Source citations point into the OVS source tree checked out at tag v2.17.9. Paths are given relative to the tree, for example the `CS_STATES` macro in `lib/packets.h`.
 
 This lab builds directly on Lab 17. In Lab 17 you learned that an OpenFlow switch is a numbered sequence of tables and that `resubmit` moves a packet from one table to another and comes back. Every pipeline in this lab is written with `resubmit`, so if the word is not yet automatic for you, read Lab 17 first.
 
@@ -41,7 +41,7 @@ Hold that sentence in your head. Look up, inspect, then commit only the new and 
 
 When `ct()` looks a packet up, the answer it attaches is a set of connection state bits in a field called `ct_state`. You will read these bits in every experiment, so it is worth seeing their exact definition rather than trusting a table someone typed from memory.
 
-The bits are defined by a macro in `lib/packets.h`, starting at `lib/packets.h:904`:
+The bits are defined by the `CS_STATES` macro in `lib/packets.h`:
 
 ```c
 /* Connection states.
@@ -319,7 +319,7 @@ Datapath actions: 3
 
 Read this trace slowly, because it contains the single most important mechanism in the lab.
 
-The packet enters at table 0 and matches the `ct(table=20,zone=1)` rule. The trace then prints two remarkable lines. The first says a clone of the packet is forked to recirculate and will resume at table 20. The second says the packet is set to an untracked state and all conntrack fields are cleared. This is not decoration; it is the literal behavior of the `ct` action in the translator. In `ofproto/ofproto-dpif-xlate.c`, the function `compose_conntrack_action` at `ofproto/ofproto-dpif-xlate.c:6394` ends by calling `compose_recirculate_and_fork` at `ofproto/ofproto-dpif-xlate.c:6461` whenever the action names a resume table, and then clears the conntrack fields and emits exactly the message you see, at `ofproto/ofproto-dpif-xlate.c:6470`.
+The packet enters at table 0 and matches the `ct(table=20,zone=1)` rule. The trace then prints two remarkable lines. The first says a clone of the packet is forked to recirculate and will resume at table 20. The second says the packet is set to an untracked state and all conntrack fields are cleared. This is not decoration; it is the literal behavior of the `ct` action in the translator. The function `compose_conntrack_action()` in `ofproto/ofproto-dpif-xlate.c` calls `compose_recirculate_and_fork()` whenever the action names a resume table, then clears the conntrack fields with a call to `flow_clear_conntrack()` and reports exactly the message you see through the `xlate_report()` call that closes out the function.
 
 The key idea is that `ct()` cannot finish inside the current pass through the pipeline. Looking a packet up in the connection table is a side trip out of the OpenFlow pipeline and into the conntrack subsystem. To model that, OVS freezes the packet's progress, runs the lookup, and then resumes the pipeline from the top with the answer attached. That resume point is identified by a number the kernel assigns, called the `recirc_id`. Here it is `0x3`. You did not choose that number and you cannot choose it; the switch allocated it to name this particular continuation.
 
@@ -811,7 +811,7 @@ recirc_id(0),dp_hash(0),skb_priority(0),in_port(2),skb_mark(0),ct_state(0),ct_zo
 icmp,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0 icmp_csum:142a
 ```
 
-This is the packet the kernel could not match, printed with its complete flow key on the second line and its parsed header on the third. It is A's echo request, `recirc_id(0)`, untracked, and it is what triggered the install in the first `put[create]` line above. That `miss upcall:` text is emitted in `lib/dpif.c`, at `lib/dpif.c:1571`.
+This is the packet the kernel could not match, printed with its complete flow key on the second line and its parsed header on the third. It is A's echo request, `recirc_id(0)`, untracked, and it is what triggered the install in the first `put[create]` line above. That `miss upcall:` text is emitted by the `VLOG_DBG` call inside `dpif_print_packet()` in `lib/dpif.c`.
 
 ### Three honest limits
 
@@ -829,13 +829,13 @@ $ sudo awk -v n="$mark" 'NR>n' /var/log/openvswitch/ovs-vswitchd.log | grep -Ec 
 
 Zero. Two successful pings, and not a single new upcall or install line, because the kernel served every packet from the megaflows already in place. This is the CEF analogy made concrete: steady, established traffic is fast path traffic, and fast path traffic never reaches the debug log. It also means the debug log is the wrong tool for confirming that ongoing traffic is flowing; for that you read the flow counters or `dpctl/show -s`, as in the earlier experiments.
 
-Second, even the upcalls you do see are rate limited, so under load the log is not a complete audit. The upcall print and the flow install messages share a single token bucket. In `lib/dpif.c` it is declared at `lib/dpif.c:91`:
+Second, even the upcalls you do see are rate limited, so under load the log is not a complete audit. The upcall print and the flow install messages share a single token bucket. It is the file-scope static variable `dpmsg_rl` in `lib/dpif.c`:
 
 ```c
 static struct vlog_rate_limit dpmsg_rl = VLOG_RATE_LIMIT_INIT(600, 600);
 ```
 
-and the upcall dump checks it at `lib/dpif.c:1562` before printing. In the macro `VLOG_RATE_LIMIT_INIT(RATE, BURST)` the first number is the sustained rate and the second is the burst size, so this limiter permits a burst of 600 messages and 600 per second after that. The number that matters more than the value, though, is that there is only one bucket, and it is shared by every DBG message the `dpif` module emits, not just upcalls and installs. The routine `port_dump` and `get_stats` bookkeeping the revalidator runs several times a second draws from the same bucket. That is why the capture earlier in this experiment began by turning the limiter off with `vlog/disable-rate-limit dpif`: without that step the background bookkeeping can empty the bucket on its own, and when it does the switch prints a single line of the form `Dropped N log messages in last M seconds ... due to excessive rate` in place of the install and upcall lines it discarded, so a capture of a single ping can come back with all four of the lines you wanted missing. The same failure happens for a different reason on a box taking thousands of new connections a second: there the upcalls themselves overflow the bucket. In both cases the `Dropped` line is your warning that the log did not show you every upcall, and you must not read it as a complete audit.
+and `dpif_print_packet()` in `lib/dpif.c` checks it with a `VLOG_DROP_DBG(&dpmsg_rl)` guard before printing. In the macro `VLOG_RATE_LIMIT_INIT(RATE, BURST)` the first number is the sustained rate and the second is the burst size, so this limiter permits a burst of 600 messages and 600 per second after that. The number that matters more than the value, though, is that there is only one bucket, and it is shared by every DBG message the `dpif` module emits, not just upcalls and installs. The routine `port_dump` and `get_stats` bookkeeping the revalidator runs several times a second draws from the same bucket. That is why the capture earlier in this experiment began by turning the limiter off with `vlog/disable-rate-limit dpif`: without that step the background bookkeeping can empty the bucket on its own, and when it does the switch prints a single line of the form `Dropped N log messages in last M seconds ... due to excessive rate` in place of the install and upcall lines it discarded, so a capture of a single ping can come back with all four of the lines you wanted missing. The same failure happens for a different reason on a box taking thousands of new connections a second: there the upcalls themselves overflow the bucket. In both cases the `Dropped` line is your warning that the log did not show you every upcall, and you must not read it as a complete audit.
 
 Third, the kernel is a blind spot for conntrack state. Throughout this lab the connection tracking itself runs inside the Linux kernel's `nf_conntrack` module, not inside `ovs-vswitchd`. The debug log shows the OpenFlow action `ct(zone=1)` being composed and the megaflow being installed, but the internal TCP state transitions of a connection, `SYN_SENT` to `ESTABLISHED` to `TIME_WAIT`, never appear here. To watch those you read the connection table with `dpctl/dump-conntrack`, exactly as you did in Experiments 6 and 7. The division of labor is clean: the debug log narrates the switch's decisions, and the conntrack table narrates the connection's life.
 

@@ -4,7 +4,7 @@ This lab exists to make one screen legible: the output of `ovs-ofctl dump-flows`
 
 The lab is foundational. Conceptually it belongs before the classifier internals arc (labs 12 through 16), because you cannot reason about a subtable until you know that a subtable lives inside one table's classifier. It arrived later only because the curriculum grew from the inside out. You can read it before or after the classifier labs. The closing experiment ties the two together explicitly.
 
-Everything below is a live capture from the switch on this machine at OVS 2.17.9. Source citations point into the OVS source tree checked out at tag v2.17.9. Paths are given relative to the tree, for example `ofproto/ofproto-provider.h:372`.
+Everything below is a live capture from the switch on this machine at OVS 2.17.9. Source citations point into the OVS source tree checked out at tag v2.17.9. Paths are given relative to the tree, and each citation names the function, structure, macro, or column it refers to, for example the `table_id` field of `struct rule` in `ofproto/ofproto-provider.h`.
 
 ---
 
@@ -45,15 +45,15 @@ struct oftable *tables;
 int n_tables;
 ```
 
-That is `ofproto/ofproto-provider.h:107` and `ofproto/ofproto-provider.h:108`. A standard OVS software bridge exposes 254 of these tables, numbered 0 through 253, which is why you can write `table=1` through `table=253` without configuring anything first.
+That is the `tables` and `n_tables` fields of `struct ofproto` in `ofproto/ofproto-provider.h`. A standard OVS software bridge exposes 254 of these tables, numbered 0 through 253, which is why you can write `table=1` through `table=253` without configuring anything first.
 
-A flow's table number is literally its index into that array. The field is declared at `ofproto/ofproto-provider.h:372`:
+A flow's table number is literally its index into that array. The field is declared in `struct rule` in `ofproto/ofproto-provider.h`:
 
 ```c
 const uint8_t table_id;        /* Index in ofproto's 'tables' array. */
 ```
 
-And here is the line that connects this lab to labs 15 and 16. Each `struct oftable` contains exactly one classifier, at `ofproto/ofproto-provider.h:228`:
+And here is the line that connects this lab to labs 15 and 16. Each `struct oftable` contains exactly one classifier, its `cls` field in `ofproto/ofproto-provider.h`:
 
 ```c
 struct classifier cls;      /* Contains "struct rule"s. */
@@ -246,7 +246,7 @@ Read the trace. The first `Flow:` line is the packet as the switch parsed it. Th
 
 ## Experiment 4: resubmit reaches table 1
 
-Concept. To make a packet visit table 1, an action in table 0 has to send it there. The Nicira `resubmit` action does that. Its documentation begins at `lib/ofp-actions.c:4836`:
+Concept. To make a packet visit table 1, an action in table 0 has to send it there. The Nicira `resubmit` action does that. Its documentation is the doc comment above `struct nx_action_resubmit` in `lib/ofp-actions.c`:
 
 ```c
 /* Action structures for NXAST_RESUBMIT, NXAST_RESUBMIT_TABLE, and
@@ -291,13 +291,13 @@ Now there are two steps. Step 0 matched `ip` and ran `resubmit(,1)`. Step 1 show
 
 ## Experiment 5: resubmit returns
 
-Concept. This is the defining property of resubmit and the reason to call it a function call rather than a jump. The documentation states it at `lib/ofp-actions.c:4870`:
+Concept. This is the defining property of resubmit and the reason to call it a function call rather than a jump. The doc comment above `struct nx_action_resubmit` in `lib/ofp-actions.c` states it:
 
 ```c
  * actions following the resubmit in the original set of actions, if any, are
 ```
 
-and just before it, at `lib/ofp-actions.c:4867`:
+and just before it, in the same comment:
 
 ```c
  * Following the lookup, the original in_port is restored.
@@ -343,7 +343,7 @@ There is a bonus lesson on the last nested line: `>> skipping output to input po
 
 ## Experiment 6: goto_table is one-way
 
-Concept. `goto_table` also moves a packet to a later table, but it is standard OpenFlow, not a Nicira extension, and it does not return. It is an OpenFlow 1.1 and later instruction, and the protocol requires it to be the last thing in a flow's instruction set. There is nothing after a `goto_table`, by design. The OVS source spells out the instruction-versus-action distinction at `ofproto/ofproto-dpif-xlate.c:6172`:
+Concept. `goto_table` also moves a packet to a later table, but it is standard OpenFlow, not a Nicira extension, and it does not return. It is an OpenFlow 1.1 and later instruction, and the protocol requires it to be the last thing in a flow's instruction set. There is nothing after a `goto_table`, by design. The OVS source spells out the instruction-versus-action distinction in a comment inside `freeze_unroll_actions()` in `ofproto/ofproto-dpif-xlate.c`:
 
 ```c
         /* From an OpenFlow point of view, goto_table and write_metadata are
@@ -392,7 +392,7 @@ Datapath actions: 3
 
 Compare this trace with the resubmit trace in experiment 5. Here the table 1 step is printed at the same indentation as the table 0 step, not nested underneath it. There is nothing to nest under, because `goto_table` does not open a call that later returns; it simply hands the packet forward and the table 0 flow is finished. That flat layout versus the nested layout in experiment 5 is the visible difference between a jump and a call.
 
-In the OVS translation code the two live side by side, at `ofproto/ofproto-dpif-xlate.c:7343` for resubmit and `ofproto/ofproto-dpif-xlate.c:7346` for goto_table:
+In the OVS translation code the two live side by side, in the `OFPACT_RESUBMIT` and `OFPACT_GOTO_TABLE` case branches of `do_xlate_actions()` in `ofproto/ofproto-dpif-xlate.c`:
 
 ```c
         case OFPACT_RESUBMIT:
@@ -411,7 +411,7 @@ Both call the same underlying table-walking machinery. The reason a program can 
 
 ## Experiment 7: resubmit with an explicit in_port
 
-Concept. The general form is `resubmit(port,table)`. The first argument makes the table lookup run as if the packet had arrived on that port, and afterward the original in_port is restored. This is useful when a later table's flows match on `in_port` and you want to steer the packet through them as though it came from somewhere else. The in_port substitution happens in `xlate_ofpact_resubmit` at `ofproto/ofproto-dpif-xlate.c:4933`:
+Concept. The general form is `resubmit(port,table)`. The first argument makes the table lookup run as if the packet had arrived on that port, and afterward the original in_port is restored. This is useful when a later table's flows match on `in_port` and you want to steer the packet through them as though it came from somewhere else. The in_port substitution happens in `xlate_ofpact_resubmit()` in `ofproto/ofproto-dpif-xlate.c`:
 
 ```c
     in_port = resubmit->in_port;
@@ -452,7 +452,7 @@ Megaflow: recirc_id=0,eth,ip,in_port=1,nw_frag=no
 Datapath actions: 3
 ```
 
-Two things prove the substitution and the restoration. Inside the resubmit, the table 1 flow that matched is `ip,in_port=2`, even though the real packet arrived on ofport 1. The lookup ran as if the packet came from ofport 2. Then, after the resubmit returned, `output:1` was skipped with `>> skipping output to input port`. That skip only makes sense if the in_port at that moment was 1 again. The substitution to port 2 was in effect only during the nested lookup, and the original in_port 1 was restored on return, exactly as the documentation at `lib/ofp-actions.c:4867` says.
+Two things prove the substitution and the restoration. Inside the resubmit, the table 1 flow that matched is `ip,in_port=2`, even though the real packet arrived on ofport 1. The lookup ran as if the packet came from ofport 2. Then, after the resubmit returned, `output:1` was skipped with `>> skipping output to input port`. That skip only makes sense if the in_port at that moment was 1 again. The substitution to port 2 was in effect only during the nested lookup, and the original in_port 1 was restored on return, exactly as the doc comment above `struct nx_action_resubmit` in `lib/ofp-actions.c` says.
 
 ---
 
@@ -619,7 +619,7 @@ The ARP request hit the table-miss in table 0 and was dropped. h1 could never le
 
 ## Experiment 11: resubmit loop protection
 
-Concept. Because resubmit returns and can be nested, a careless set of flows could resubmit forever. OVS caps this. The nesting depth is limited by `MAX_DEPTH`, defined at `ofproto/ofproto-dpif-xlate.c:89`, and the total number of resubmits in one translation is limited by `MAX_RESUBMITS`, defined at `ofproto/ofproto-dpif-xlate.c:93`:
+Concept. Because resubmit returns and can be nested, a careless set of flows could resubmit forever. OVS caps this. The nesting depth is limited by the `MAX_DEPTH` macro, and the total number of resubmits in one translation is limited by the `MAX_RESUBMITS` macro, both defined in `ofproto/ofproto-dpif-xlate.c`:
 
 ```c
 #define MAX_DEPTH 64
@@ -627,7 +627,7 @@ Concept. Because resubmit returns and can be nested, a careless set of flows cou
 #define MAX_RESUBMITS (MAX_DEPTH * MAX_DEPTH)
 ```
 
-So the nesting cap is 64 and the total cap is 64 times 64, which is 4096, the figure the historical note at `lib/ofp-actions.c:4891` also records. The check that enforces the depth cap is at `ofproto/ofproto-dpif-xlate.c:4529`:
+So the nesting cap is 64 and the total cap is 64 times 64, which is 4096, the figure the historical note in the doc comment above `struct nx_action_resubmit` in `lib/ofp-actions.c` also records. The check that enforces the depth cap is in `xlate_resubmit_resource_check()` in `ofproto/ofproto-dpif-xlate.c`:
 
 ```c
     if (ctx->depth >= MAX_DEPTH) {
@@ -790,7 +790,7 @@ Datapath actions: drop
 Translation failed (Recursion too deep), packet is dropped.
 ```
 
-Count the `0.` steps and you get 64, then the line `>>>> over max translation depth 64 <<<<`. The translation stopped at exactly `MAX_DEPTH`. The final lines make the outcome explicit: `Translation failed (Recursion too deep), packet is dropped.` The switch did not hang and did not loop forever. It refused the whole translation and dropped the packet. This is the safety net under the resubmit-as-function-call model: a call that never returns is bounded and then abandoned. The string `Recursion too deep` comes from `ofproto/ofproto-dpif-xlate.c:434`.
+Count the `0.` steps and you get 64, then the line `>>>> over max translation depth 64 <<<<`. The translation stopped at exactly `MAX_DEPTH`. The final lines make the outcome explicit: `Translation failed (Recursion too deep), packet is dropped.` The switch did not hang and did not loop forever. It refused the whole translation and dropped the packet. This is the safety net under the resubmit-as-function-call model: a call that never returns is bounded and then abandoned. The string `Recursion too deep` is returned for the `XLATE_RECURSION_TOO_DEEP` case in `xlate_strerror()` in `ofproto/ofproto-dpif-xlate.c`.
 
 ---
 
@@ -855,7 +855,7 @@ Every field on that line is OpenFlow protocol data:
 - `ip,nw_src=10.0.0.1` is the match.
 - `actions=load:...,resubmit(,1)` is what runs on a match.
 
-Nothing on that line, or on any `dump-flows` line, mentions a subtable. Here is the reason, stated as the containment you can now verify against the source. Each OpenFlow table holds exactly one classifier (`struct classifier cls;` at `ofproto/ofproto-provider.h:228`), and the classifier partitions its rules into subtables by mask, which is the machinery you studied in labs 15 and 16.
+Nothing on that line, or on any `dump-flows` line, mentions a subtable. Here is the reason, stated as the containment you can now verify against the source. Each OpenFlow table holds exactly one classifier, the `cls` field of `struct oftable` in `ofproto/ofproto-provider.h`, and the classifier partitions its rules into subtables by mask, which is the machinery you studied in labs 15 and 16.
 
 ```
 ofproto (one per bridge)
@@ -915,10 +915,10 @@ No output. The topology is fully torn down.
 
 ## What to carry forward
 
-- An OpenFlow switch is a numbered pipeline of flow tables, not a single table. `table=N` in `dump-flows` names the stage a flow lives in. This is OpenFlow protocol, defined at `ofproto/ofproto-provider.h:107`, `:108`, and `:372`.
+- An OpenFlow switch is a numbered pipeline of flow tables, not a single table. `table=N` in `dump-flows` names the stage a flow lives in. This is OpenFlow protocol, backed by the `tables` and `n_tables` fields of `struct ofproto` and the `table_id` field of `struct rule`, all in `ofproto/ofproto-provider.h`.
 - Every packet enters at table 0. A flow in a higher table does nothing unless an earlier table sends packets to it.
 - `resubmit` sends a packet to another table and returns, so actions after it still run. It is a Nicira extension. It is a function call.
 - `goto_table` sends a packet to a later table and does not return, and the protocol forbids anything after it. It is standard OpenFlow. It is a jump.
 - A table that a packet reaches with no matching flow drops the packet by default on this configuration. Each table has its own table-miss.
-- Resubmit is bounded: the nesting cap is `MAX_DEPTH` of 64 and the total cap is 4096, at `ofproto/ofproto-dpif-xlate.c:89` and `:93`. A loop is refused and the packet is dropped.
-- Each OpenFlow table owns exactly one classifier (`ofproto/ofproto-provider.h:228`), and the subtables of labs 15 and 16 live inside that one classifier. `table=` is protocol; a subtable is engine. They are different layers that happen to share the word table.
+- Resubmit is bounded: the nesting cap is the `MAX_DEPTH` macro at 64 and the total cap is the `MAX_RESUBMITS` macro at 4096, both in `ofproto/ofproto-dpif-xlate.c`. A loop is refused and the packet is dropped.
+- Each OpenFlow table owns exactly one classifier, the `cls` field of `struct oftable` in `ofproto/ofproto-provider.h`, and the subtables of labs 15 and 16 live inside that one classifier. `table=` is protocol; a subtable is engine. They are different layers that happen to share the word table.

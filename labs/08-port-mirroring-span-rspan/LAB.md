@@ -622,28 +622,30 @@ This confirms the kernel is instructed to forward the packet directly to Port 7 
 
 ## Section 12: Source Citation Tour
 
-This section maps the OVS mirroring implementation to specific files, functions, and line ranges in Open vSwitch version `v2.17.9` source code.
+This section names the functions, structures, and schema columns that implement OVS mirroring in Open vSwitch version `v2.17.9` source code.
 
-1. **Mirror Table Schema**: `vswitchd/vswitch.xml:4997-5120`  
+Source citations point into the OVS source tree checked out at tag `v2.17.9`, at `/home/engineer/ovs`. Each one names the function, structure, macro, or schema column it refers to, followed by the file that holds it, so you can find it with `grep -n` regardless of which version you have checked out.
+
+1. **Mirror Table Schema**: the `Mirror` table in `vswitchd/vswitch.xml`  
    Defines the OVSDB `Mirror` table columns, including selectors (`select_src_port`, `select_dst_port`, `select_vlan`, `select_all`) and destinations (`output_port`, `output_vlan`).
 
-2. **Learning Suppression Configuration**: `vswitchd/vswitch.xml:1228-1234`  
+2. **Learning Suppression Configuration**: the `flood_vlans` column of the `Bridge` table in `vswitchd/vswitch.xml`  
    Defines `Bridge.flood_vlans` schema behavior, noting it is used to disable MAC learning on designated VLANs (like RSPAN).
 
-3. **Core Mirroring Implementation**: `ofproto/ofproto-dpif-xlate.c:2206-2315`  
-   Implements the core userspace packet mirroring routine `mirror_packet()`. It iterates through active mirrors, evaluates matches, and appends SPAN/RSPAN actions.
+3. **Core Mirroring Implementation**: `mirror_packet()` in `ofproto/ofproto-dpif-xlate.c`  
+   Implements the core userspace packet mirroring routine. It iterates through active mirrors, evaluates matches, and appends SPAN/RSPAN actions.
 
-4. **Output Port Flooding Exclusion**: `ofproto/ofproto-dpif-xlate.c:3050-3064`  
+4. **Output Port Flooding Exclusion**: `xlate_normal_flood()` in `ofproto/ofproto-dpif-xlate.c`  
    Prevents mirror output ports from receiving normal flooded broadcast/unknown-unicast traffic by filtering them out of the output port list during flooding.
 
-5. **Reserved Port Ingress Drop**: `ofproto/ofproto-dpif-xlate.c:3117-3127`  
+5. **Reserved Port Ingress Drop**: the "Drop frames on bundles reserved for mirroring" check in `xlate_normal()` in `ofproto/ofproto-dpif-xlate.c`  
    Checks if an ingressing packet is received on a port configured as a mirror `output_port`. If so, OVS logs the drop warning and halts the pipeline.
 
-6. **Reserved Port Learned Destination Drop**: `ofproto/ofproto-dpif-xlate.c:3281-3288`  
+6. **Reserved Port Learned Destination Drop**: the `xbundle_mirror_out()` check on the learned destination inside the `if (mac_port)` branch of `xlate_normal()` in `ofproto/ofproto-dpif-xlate.c`  
    Drops normal known unicast frames when their FDB lookup points to a port locked as a mirror output destination.
 
-7. **MAC Learning Suppressor**: `lib/mac-learning.c:313-327`  
-   Implements the low-level FDB learning block. If the packet's VLAN is present in the `flood_vlans` bitmap, dynamic MAC learning is bypassed.
+7. **MAC Learning Suppressor**: `is_learning_vlan()` in `lib/mac-learning.c`  
+   Implements the low-level FDB learning check. If the packet's VLAN is present in the `flood_vlans` bitmap, dynamic MAC learning is bypassed.
 
 ---
 

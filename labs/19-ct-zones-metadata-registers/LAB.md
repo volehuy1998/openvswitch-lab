@@ -4,7 +4,7 @@ This is the second lab in the connection tracking arc. Lab 18 built a stateful f
 
 By the end you will understand why a single physical host can enforce connection state for many independent tenants that all use the identical IP addresses and ports, without their connections ever colliding in the shared connection table. You will drive one ordinary ping through two conntrack zones in a single pipeline pass and watch it produce two independent connection entries with byte for byte identical five tuples, one per zone. You will also meet the two OpenFlow fields, `metadata` and the numbered registers, that a real cloud controller uses to decide which zone a packet belongs to, and you will see that both of them survive the recirculation that `ct()` forces, which is precisely why they can carry an identity established before `ct()` into the tables that run after it.
 
-Everything below is a live capture from the switch on this machine at OVS 2.17.9. Source citations point into the OVS source tree checked out at tag v2.17.9. Paths are given relative to the tree, for example `include/openvswitch/meta-flow.h:799`.
+Everything below is a live capture from the switch on this machine at OVS 2.17.9. Source citations point into the OVS source tree checked out at tag v2.17.9. Paths are given relative to the tree, for example `include/openvswitch/meta-flow.h`.
 
 This lab builds directly on Lab 18. The full firewall pipeline, the `ct_state` bit table, the lookup before commit ordering, and the debug log instrument are all reused here without being re-derived. If any of those is not yet automatic, read Lab 18 first. Lab 17, on tables and `resubmit`, remains the foundation under both.
 
@@ -41,7 +41,7 @@ Three OpenFlow fields carry this lab. It is worth seeing their exact definitions
 
 A few conventions appear in all three source blocks below, so read them once here. The `Type:` line says `be16`, `be32`, or `be64`. The number is the width in bits (16, 32, or 64), and the `be` prefix means big-endian, the standard network byte order; for this lab only the bit width matters, since a wider field simply holds a larger number. The `NXM:` and `OXM:` lines give each field its formal match name: NXM stands for Nicira Extended Match (Nicira is the company that originally built OVS, and these are its vendor extensions), and OXM stands for OpenFlow Extensible Match (the names standardized by OpenFlow itself). These long tokens matter because they are exactly what you type when you write a value into a field. The friendly name `reg13` is written with the formal target `NXM_NX_REG13`, and the friendly name `metadata` with the formal target `OXM_OF_METADATA`, as you will see in the pipeline commands. Finally, a note on OVN: it appears repeatedly below as the motivation for these fields. OVN, the Open Virtual Network project, is a controller that runs on top of OVS and writes these pipelines automatically for cloud platforms like OpenStack. You are not running OVN in this lab; you are hand building, by yourself, the same pipeline OVN would generate, which is the whole point of the exercise.
 
-The zone is the field `ct_zone`, defined in `include/openvswitch/meta-flow.h` at `include/openvswitch/meta-flow.h:799`:
+The zone is the field `ct_zone`, defined by the `MFF_CT_ZONE` enumerator and its preceding comment block in `include/openvswitch/meta-flow.h`:
 
 ```c
     /* "ct_zone".
@@ -62,7 +62,7 @@ The zone is the field `ct_zone`, defined in `include/openvswitch/meta-flow.h` at
 
 Three facts from this block matter for the whole lab. The zone is a `be16`, a sixteen bit value, so it ranges from 0 to 65535: a single datapath can hold 65536 independent connection tracking instances, which is why a cloud host can afford to allocate a distinct zone per tenant port. It is read only and is populated by the `ct` action, meaning you do not set `ct_zone` directly with a load; you pass the zone into the `ct()` action and OVS records it. And it is formatted in hexadecimal, which is why the datapath dumps in the later experiments print `ct_zone(0x3e9)` rather than `ct_zone(1001)`.
 
-The `metadata` field is defined at `include/openvswitch/meta-flow.h:685`:
+The `metadata` field is defined by the `MFF_METADATA` enumerator and its preceding comment block in `include/openvswitch/meta-flow.h`:
 
 ```c
     /* "metadata".
@@ -84,7 +84,7 @@ The `metadata` field is defined at `include/openvswitch/meta-flow.h:685`:
 
 `metadata` is a `be64`, a full sixty four bit scratch pad, read and write, initialized to zero at the start of the pipeline. It is the standard OpenFlow field a controller uses to carry a large logical identifier through the pipeline. By OVN's convention (a controller behavior, not something enforced by the OVS source shown here), it loads `metadata` with the logical datapath key, the identity of the logical switch a packet belongs to.
 
-The numbered registers are documented once, for all sixteen, at `include/openvswitch/meta-flow.h:986`:
+The numbered registers are documented once, for all sixteen, by the comment block preceding the `MFF_REG0` through `MFF_REG15` enumerators in `include/openvswitch/meta-flow.h`:
 
 ```c
     /* "reg<N>".
@@ -132,9 +132,9 @@ The numbered registers are documented once, for all sixteen, at `include/openvsw
     MFF_REG15,
 ```
 
-The `<0>` through `<15>` at the end of each `NXM:` line are the source file's own footnote markers, a documentation convention inside `meta-flow.h`; you can read past them. Each register is a `be32`, a thirty two bit read and write scratch pad. There are sixteen of them, `MFF_REG0` at `include/openvswitch/meta-flow.h:1013` through `MFF_REG15` at `include/openvswitch/meta-flow.h:1028`, guarded by `FLOW_N_REGS == 16` at `include/openvswitch/meta-flow.h:985`. This lab uses `reg13` to hold a zone number and `reg14` to hold the ingress side. Those two, together with `reg15`, are the three registers that OVN reserves by convention for the connection tracking zone, the logical ingress port, and the logical egress port respectively. That reservation is an OVN controller convention, not a rule baked into the OVS source; on bare OVS any register would work, and this lab follows OVN's choice only so the pipeline you build matches what a real deployment would generate.
+The `<0>` through `<15>` at the end of each `NXM:` line are the source file's own footnote markers, a documentation convention inside `include/openvswitch/meta-flow.h`; you can read past them. Each register is a `be32`, a thirty two bit read and write scratch pad. There are sixteen of them, from the `MFF_REG0` enumerator through the `MFF_REG15` enumerator, and the whole block of sixteen is compiled only under the `#if FLOW_N_REGS == 16` preprocessor guard, both in `include/openvswitch/meta-flow.h`. This lab uses `reg13` to hold a zone number and `reg14` to hold the ingress side. Those two, together with `reg15`, are the three registers that OVN reserves by convention for the connection tracking zone, the logical ingress port, and the logical egress port respectively. That reservation is an OVN controller convention, not a rule baked into the OVS source; on bare OVS any register would work, and this lab follows OVN's choice only so the pipeline you build matches what a real deployment would generate.
 
-The last piece is behavior you already saw in Lab 18 but will now lean on deliberately. The `ct()` action cannot finish inside the current pass of the pipeline; it freezes the packet, runs the lookup, and resumes the pipeline at a kernel assigned `recirc_id`. That fork is composed in `compose_conntrack_action` at `ofproto/ofproto-dpif-xlate.c:6394`, which calls `compose_recirculate_and_fork` at `ofproto/ofproto-dpif-xlate.c:6461` and then clears the conntrack fields and prints the message you will see in the traces, at `ofproto/ofproto-dpif-xlate.c:6470`. The `ct_state` bit values are the same ones from Lab 18, defined by the `CS_STATES` macro at `lib/packets.h:904`: `0x01` new, `0x02` established, `0x08` reply direction, `0x10` invalid, `0x20` tracked.
+The last piece is behavior you already saw in Lab 18 but will now lean on deliberately. The `ct()` action cannot finish inside the current pass of the pipeline; it freezes the packet, runs the lookup, and resumes the pipeline at a kernel assigned `recirc_id`. That fork is composed in `compose_conntrack_action()` in `ofproto/ofproto-dpif-xlate.c`, which calls `compose_recirculate_and_fork()` and then, back in `compose_conntrack_action()` itself, calls `flow_clear_conntrack()` and reports the message you will see in the traces, "Sets the packet to an untracked state, and clears all the conntrack fields." The `ct_state` bit values are the same ones from Lab 18, defined by the `CS_STATES` macro in `lib/packets.h`: `0x01` new, `0x02` established, `0x08` reply direction, `0x10` invalid, `0x20` tracked.
 
 ---
 
