@@ -95,16 +95,16 @@ program you need a compiler and the surrounding build tools, and this machine
 has none of them yet.
 
 The Open vSwitch installation documentation lists exactly what is required. For
-the userspace programs, the build requirements are stated at
-`ovs/Documentation/intro/install/general.rst:65`: GNU make, a C compiler such as
-GCC, and Python 3. Two optional but recommended libraries are listed just
-below: libssl from OpenSSL (used for encrypted connections to an OpenFlow
-controller) and libcap-ng (used so the daemons can drop root privileges). There
-is one more requirement that applies specifically to us. Our source is a Git
-checkout, not an unpacked release tarball, and the documentation states at
-`ovs/Documentation/intro/install/general.rst:138` that a Git tree additionally
-needs Autoconf, Automake, and libtool, because a Git tree does not ship the
-generated `configure` script that a tarball would.
+the userspace programs, the build requirements are stated in the "Build
+Requirements" section of `Documentation/intro/install/general.rst`: GNU make, a
+C compiler such as GCC, and Python 3. Two optional but recommended libraries are
+listed just below: libssl from OpenSSL (used for encrypted connections to an
+OpenFlow controller) and libcap-ng (used so the daemons can drop root
+privileges). There is one more requirement that applies specifically to us. Our
+source is a Git checkout, not an unpacked release tarball, and the same section
+states that a Git tree additionally needs Autoconf, Automake, and libtool,
+because a Git tree does not ship the generated `configure` script that a tarball
+would.
 
 Install all of that in one command. Each package maps to a requirement:
 `build-essential` brings GCC and GNU make, `autoconf automake libtool` are the
@@ -247,8 +247,8 @@ satisfies "libtool version 2.4 or later". The machine is now ready to build.
 
 Before building, find where the version number comes from, so that when a
 program later prints `2.17.9` you know exactly which line of source produced it.
-The version is defined once, in the autoconf input file, at
-`ovs/configure.ac:16`:
+The version is defined once, by the `AC_INIT` call in the autoconf input file
+`configure.ac`:
 
 ```
 AC_INIT(openvswitch, 2.17.9, bugs@openvswitch.org)
@@ -256,7 +256,8 @@ AC_INIT(openvswitch, 2.17.9, bugs@openvswitch.org)
 
 That single `AC_INIT` call sets the package name and the version. During the
 build, that version is substituted into a generated C header. The template for
-that header is `ovs/include/openvswitch/version.h.in`, and at line 21 it reads:
+that header is `include/openvswitch/version.h.in`, and its `OVS_PACKAGE_STRING`
+define reads:
 
 ```
 #define OVS_PACKAGE_STRING  "@PACKAGE_STRING@"
@@ -286,7 +287,7 @@ $ cat boot.sh
 autoreconf --install --force
 ```
 
-The whole script (`ovs/boot.sh:2`) is a single call to `autoreconf`. That is
+The whole script (`boot.sh`) is a single call to `autoreconf`. That is
 the GNU autotools driver. It reads `configure.ac` and the various `Makefile.am`
 files throughout the tree, and from them it generates the `configure` script,
 the `Makefile.in` templates, and a configuration header template. The
@@ -319,8 +320,9 @@ Makefile.am: installing 'build-aux/depcomp'
 Two things in this output are worth understanding. First, the lines beginning
 `libtoolize:` are exactly why the `libtool` package was a requirement. The
 bootstrap calls `libtoolize` to install the libtool macros into the tree.
-Second, there is a warning about an obsolete macro `AC_ERROR` at
-`configure.ac:197`, expanded from `OVS_CHECK_LINUX` at `acinclude.m4:119`. This
+Second, there is a warning about an obsolete macro `AC_ERROR`, reached through
+the `OVS_CHECK_LINUX` call in `configure.ac` and expanded by the
+`AC_DEFUN([OVS_CHECK_LINUX], [` definition in `acinclude.m4`. This
 is harmless here, but make a mental note of `OVS_CHECK_LINUX`: that is the macro
 that decides whether a kernel is supported, and it is the centerpiece of Lab 02.
 
@@ -341,7 +343,8 @@ directory`. The autotools have done their job.
 `configure` is the script that inspects your machine, finds the compiler and
 the optional libraries, and writes out the real `Makefile`. Run it with three
 options that lay the installation out the way a distribution package would,
-exactly as documented at `ovs/Documentation/intro/install/general.rst:240`:
+exactly as documented in the "Configuring" section of
+`Documentation/intro/install/general.rst`:
 
 ```bash
 $ ./configure --prefix=/usr --localstatedir=/var --sysconfdir=/etc
@@ -368,15 +371,15 @@ checking for ub_ctx_create in -lunbound... no
 
 Each of these maps to a specific detection macro in the source:
 
-- `OpenSSL works... yes` comes from the macro `OVS_CHECK_OPENSSL`, defined at
-  `ovs/m4/openvswitch.m4:263`. Because we installed `libssl-dev`, OpenSSL was
+- `OpenSSL works... yes` comes from the macro `OVS_CHECK_OPENSSL`, defined in
+  `m4/openvswitch.m4`. Because we installed `libssl-dev`, OpenSSL was
   found, and Open vSwitch will build with support for encrypted controller
   connections.
-- `capng_clear in -lcap-ng... yes` comes from `OVS_CHECK_LIBCAPNG`, defined at
-  `ovs/m4/openvswitch.m4:227`. Because we installed `libcap-ng-dev`, the
+- `capng_clear in -lcap-ng... yes` comes from `OVS_CHECK_LIBCAPNG`, defined in
+  the same file. Because we installed `libcap-ng-dev`, the
   daemons will be able to drop root privileges.
-- `Python 3 ... /usr/bin/python3` comes from `OVS_CHECK_PYTHON3`, defined at
-  `ovs/m4/openvswitch.m4:375`. Python is found at `/usr/bin/python3`. As you
+- `Python 3 ... /usr/bin/python3` comes from `OVS_CHECK_PYTHON3`, also in
+  `m4/openvswitch.m4`. Python is found at `/usr/bin/python3`. As you
   will see in Experiment 6, Python is not optional for the build.
 - `ub_ctx_create in -lunbound... no` is the unbound DNS library. We did not
   install it, so it was not found. This is fine. Unbound is optional and only
@@ -441,7 +444,8 @@ $ cat include/openvswitch/version.h
 #endif /* openvswitch/version.h */
 ```
 
-Compare line 21 here to line 21 of the template. The template had
+Compare the `OVS_PACKAGE_STRING` define here to the same define in the
+template. The template had
 `"@PACKAGE_STRING@"`. The generated file has `"openvswitch 2.17.9"`. The
 `2.17.9` came straight from the `AC_INIT` line in `configure.ac`. When a program
 prints its version later in this lab, this is the constant it is printing.
@@ -576,7 +580,8 @@ ovs-vswitchd (Open vSwitch) 2.17.9
 ```
 
 Both report `2.17.9`. Trace that number backward: it came from the
-`OVS_PACKAGE_VERSION` constant in the generated `version.h`, which came from the
+`OVS_PACKAGE_VERSION` constant in the generated
+`include/openvswitch/version.h`, which came from the
 `@PACKAGE_VERSION@` placeholder in the template, which `configure` filled from
 the `AC_INIT(openvswitch, 2.17.9, ...)` line in `configure.ac`. The chain from
 source to running program is complete. Recall that at the very start of this
@@ -593,9 +598,9 @@ starting `ovs-vswitchd` with no database to talk to, does not work.
 
 You could start each daemon by hand, but Open vSwitch ships a script that does
 the whole sequence correctly. It is `ovs-ctl`, and its logic lives in
-`ovs/utilities/ovs-ctl.in`. The database startup is the function beginning
-around line 118 of that file, and the forwarding daemon startup is the function
-beginning around line 195. Run it:
+`utilities/ovs-ctl.in`. The database startup is the `do_start_ovsdb()` function
+in that file, and the forwarding daemon startup is `do_start_forwarding()`. Run
+it:
 
 ```bash
 $ sudo /usr/share/openvswitch/scripts/ovs-ctl start
