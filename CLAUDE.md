@@ -88,12 +88,13 @@ chore: remove duplicate experiment log files
 
 ## Pre-commit hooks
 
-The hook at `.git/hooks/pre-commit` runs two scripts automatically on every commit:
+The hook at `.git/hooks/pre-commit` runs three scripts automatically on every commit:
 
 1. `scripts/check-no-emdash.sh`: fails if any staged `.md`, `.sh`, `.txt`, `.yml`, `.yaml`, or `.json` file contains a U+2014 em-dash, U+2013 en-dash, or U+2192 rightwards-arrow.
 2. `scripts/check-lab-has-topology.sh`: fails if any staged `labs/<NN>-*/LAB.md` for Phase 05 or later is missing a fenced `topology` block.
+3. `scripts/check-source-citations.sh`: fails if any staged `.md` file cites source by line number, cites a path that is absolute or has no directory, cites a path that is not in the OVS tree, names an object that is not in the file it is cited from, or leaves a fenced block unclosed.
 
-Both scripts can be run manually with `bash scripts/check-no-emdash.sh --files <path>` and `bash scripts/check-lab-has-topology.sh` respectively.
+All three take `--files <path>...`. The citation check also takes `--all` to scan every `labs/*/LAB.md`, and `--resolve <path>:<line>` to name the object at a given line of the OVS tree. It reads the tree from `$OVS_SRC`, defaulting to `/home/engineer/ovs`, and skips the checks that need the tree when it is absent. Captured command output inside fenced blocks is never scanned.
 
 ---
 
@@ -123,9 +124,11 @@ Never abbreviate command output with `...` or `[truncated]` in a LAB.md. Show th
 
 Only make a technical claim when it is supported by one of the following:
 - A live command capture that appears in the document.
-- A specific file path and line number in `/home/engineer/ovs` at tag `v2.17.9`.
+- A named object in the OVS source at `/home/engineer/ovs`, tag `v2.17.9`, written as the object followed by the file that holds it, for example `tun_key_to_attr()` in `lib/odp-util.c`.
 
 If a fact has not yet been verified, say so and investigate before writing it down.
+
+Never cite a line number. A line number is true only at one tag, and it tells the reader nothing about what lives there, so a student cannot follow it without opening the file and working out what the code is. A name can be found with `grep -n` in any checkout. See "Source code usage" below for the full citation form.
 
 ---
 
@@ -198,7 +201,47 @@ When a student asks a question during a conversation, answer it fully. After ans
 
 ## Source code usage
 
-The OVS source at `/home/engineer/ovs` is available for reference at any time. To cite a specific function or variable, give the file path relative to `/home/engineer/ovs` and the line number, for example `lib/dpif-netdev.c:8235`. Always verify that the line number is accurate before writing it into a document by reading the file directly.
+The OVS source at `/home/engineer/ovs` is available for reference at any time.
+
+A citation names the code object, then the file that holds it. Never a line number.
+
+```
+`emc_lookup()` in `lib/dpif-netdev.c`
+`struct frozen_metadata` in `ofproto/ofproto-dpif-rid.h`
+the `MC_HASH_ENTRIES` macro in `datapath/flow_table.c`
+the `trunks` column of the `Port` table in `vswitchd/vswitch.xml`
+the `action parsing errors` test in `tests/ofp-actions.at`
+```
+
+Rules that follow from that form:
+
+- Functions carry `()`. Other objects state their kind, so the reader knows whether to look for a function, a structure, a macro, an enum, a schema column, or a test.
+- Paths are relative to the OVS tree and always carry a directory. The forms to avoid, each of which has appeared in this repository, are a bare file name, an absolute path from another machine, and a path relative to the parent of the tree:
+
+```
+correct   lib/odp-util.c
+wrong     odp-util.c
+wrong     /root/ovs/lib/odp-util.c
+wrong     ovs/lib/odp-util.c
+```
+
+- To point at one statement inside a function, quote the statement and name the function that contains it. The quoted code is the anchor: "its `nl_msg_put_be64(a, OVS_TUNNEL_KEY_ATTR_ID, tun_key->tun_id)` call writes `tun_id` as a 64-bit value".
+- A span the reader must read together is described in words, not as a range: "the four `case` branches of `xvlan_output_translate()`".
+- Documentation and tests use their own names. A `.rst` citation names the section heading or quotes the sentence. A `.at` citation names the `AT_SETUP` title.
+
+Always verify a citation before writing it into a document by reading the file directly. When working from an older line-numbered note, the resolver prints the enclosing object for a given file and line:
+
+```bash
+$ bash scripts/check-source-citations.sh --resolve lib/odp-util.c:3169
+function tun_key_to_attr()   in lib/odp-util.c (lines 3159 to 3248)
+cited line 3169 reads: nl_msg_put_be64(a, OVS_TUNNEL_KEY_ATTR_ID, tun_key->tun_id);
+```
+
+Its answer is a first guess, not an oracle. It cannot tell that a line sits between two definitions rather than inside the one above it, so confirm every answer against the file before writing it down.
+
+A lab that cites source carries this sentence in its preamble:
+
+> Source citations point into the OVS source tree checked out at tag `v2.17.9`, at `/home/engineer/ovs`. Each one names the function, structure, macro, or schema column it refers to, followed by the file that holds it, so you can find it with `grep -n` regardless of which version you have checked out.
 
 ---
 
