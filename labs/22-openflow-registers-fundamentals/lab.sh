@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Instructor helper for Lab 23. Students type the commands in LAB.md instead
+# Instructor helper for Lab 22. Students type the commands in LAB.md instead
 # of invoking this file.
 
 set -euo pipefail
@@ -48,7 +48,7 @@ delete_link_if_present() {
 
     if link_exists "${name}" && ! ip link del "${name}" 2>/dev/null; then
         if link_exists "${name}"; then
-            echo "Could not remove Lab 23 interface ${name}." >&2
+            echo "Could not remove Lab 22 interface ${name}." >&2
             return 1
         fi
     fi
@@ -102,7 +102,7 @@ baseline() {
     ovs-appctl dpif/show
     echo "exact lab-name collision check"
     assert_no_collisions
-    echo "No Lab 23 name collisions found."
+    echo "No Lab 22 name collisions found."
 }
 
 remove_lab_objects() {
@@ -197,14 +197,14 @@ verify_clean() {
     done
 
     (( failed == 0 )) || return 1
-    echo "Verified: all exact Lab 23 bridge, namespace, and interface names are absent."
+    echo "Verified: all exact Lab 22 bridge, namespace, and interface names are absent."
 }
 
 up() {
     local index ofport
 
     assert_no_collisions
-    trap 'echo "Setup failed; removing only Lab 23 objects created after the collision check." >&2; remove_lab_objects' ERR
+    trap 'echo "Setup failed; removing only Lab 22 objects created after the collision check." >&2; remove_lab_objects' ERR
 
     ovs-vsctl add-br "${BRIDGE}" -- set Bridge "${BRIDGE}" \
         fail_mode=secure protocols="${OPENFLOW}"

@@ -1,8 +1,20 @@
-# Lab 23: OpenFlow registers inside one pipeline and across a patch boundary
+# Lab 22: OpenFlow registers inside one pipeline and across a patch boundary
 
-This lab develops the OpenFlow register model from first principles. You will write whole registers and subfields, compare exact and masked matches, copy a variable field, expose `reg`, `xreg`, and `xxreg` aliasing, measure synchronized counters on live traffic, and test four less obvious lifetime mechanisms: action-set delay, group isolation, clone isolation, and explicit stack save and restore. Experiments 1 through 7, 9, and 10 use one bridge, `br-reg`. Experiment 8 adds a second bridge, `br-reg2`, because a switch boundary cannot be demonstrated from inside one switch.
+This lab is the first of a three-lab register curriculum. It develops the OpenFlow register model from first principles. You will write whole registers and subfields, compare exact and masked matches, copy a variable field, expose `reg`, `xreg`, and `xxreg` aliasing, measure synchronized counters on live traffic, and test four less obvious lifetime mechanisms: action-set delay, group isolation, clone isolation, and explicit stack save and restore. Experiments 1 through 7, 9, and 10 use one bridge, `br-reg`. Experiment 8 adds a second bridge, `br-reg2`, because a switch boundary cannot be demonstrated from inside one switch.
 
-There is no tunnel, no connection tracking, and no second host anywhere in this document. Those belong to Lab 24, and you do not need them to understand a register.
+There is no tunnel, no connection tracking, and no second host anywhere in this document. Those belong to Lab 23, and you do not need them to understand a register.
+
+## Register trilogy roadmap
+
+This lab is the first of three that must be read in order:
+
+| Lab | Subject | What it answers |
+|---|---|---|
+| Lab 22 (this lab) | Register fundamentals | What a register is, how to write and read it, and where its value stops surviving inside one pipeline and across one patch boundary |
+| Lab 23 | Lifetime across conntrack and a Geneve boundary | Whether a register's value survives a connection-tracking recirculation, and what it takes to move information to a second chassis |
+| Lab 24 | When registers are necessary | Whether a register was ever required in the first place, which other carriers can substitute for one, and what each alternative costs at scale |
+
+The order is deliberate. A reader who meets the necessity argument before the mechanism has nothing concrete to reason about yet; a reader who meets the mechanism first, without first asking whether it was needed, tends to treat a numbered register as uniquely required when it is often one of several valid choices. This lab and Lab 23 build the mechanism and its lifetime rules. Lab 24 then asks the harder question of necessity, alternatives, and cost, now that you have a concrete mechanism to compare against.
 
 Run only on a disposable VM or a dedicated lab host. The commands create and delete bridges, interfaces, namespaces, datapath flows, and OpenFlow policy. Do not run them on a production OpenStack network node or any machine whose forwarding someone else depends on.
 
@@ -17,7 +29,7 @@ This lab assumes you can already do the following. If any answer is no, read Lab
 - Do you know that a Linux network namespace is an isolated view of the network stack, and that a veth pair is a virtual patch cable with one end in a namespace and one end on a bridge?
 - Can you distinguish an OpenFlow port number, printed by `ovs-ofctl show`, from a Linux interface name and from a datapath port number printed by `ovs-appctl dpif/show`?
 
-Read Lab 22 first so the register mechanisms below answer a problem you have already seen. You do not need to repeat Lab 22's advanced scale and reconciliation work here. This lab isolates the fundamental syntax and lifetime rules that Lab 22 motivated, and it is the direct prerequisite for the cross-chassis work in Lab 24.
+This lab leads the register trilogy. It does not assume you have already seen the necessity argument in Lab 24; the two proofs immediately below give you enough motivation to proceed on their own, without demanding the full scale and reconciliation analysis that Lab 24 covers later. Read this lab and Lab 23 first, in order, then read Lab 24 to see the mechanism you now know placed against a fair set of alternatives.
 
 ## Cisco framing
 
@@ -29,7 +41,7 @@ The analogy is deliberately narrow, and it is worth being precise about where it
 
 - A `qos-group` is a single-purpose QoS classification value consumed by the queueing and policing engine. An OpenFlow register is general-purpose scratch space whose meaning is defined entirely by whoever writes the flow rules. Nothing in OVS knows what your `reg0` means. The flow author defines what every bit means.
 - A `qos-group` is set as one whole integer. An OpenFlow register can be written and matched one bit at a time, which turns a single register into a row of independent flags. Experiments 2 and 3 do exactly this.
-- What happens to Cisco internal metadata across an ASIC recirculation is platform-specific and release-specific, and this lab does not assert a general rule about it in either direction. This lab establishes the OVS boundary by trace and by live counters in Experiment 8, and Lab 24 covers the conntrack recirculation case separately.
+- What happens to Cisco internal metadata across an ASIC recirculation is platform-specific and release-specific, and this lab does not assert a general rule about it in either direction. This lab establishes the OVS boundary by trace and by live counters in Experiment 8, and Lab 23 covers the conntrack recirculation case separately.
 
 Take from the analogy only this: a register carries a decision between stages inside one switch, and it is not a header field. Everything else in this lab, you will measure directly against the source and against live traffic, not assume by comparison to Cisco hardware.
 
@@ -171,30 +183,30 @@ Negative control first. Table 0 rewrites both original sources to `192.0.2.1` an
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-regproof
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-regproof - <<'EOF'
-cookie=0x23a00001,table=0,priority=200,ip,in_port=1,nw_src=10.0.0.10 actions=mod_nw_src:192.0.2.1,resubmit(,10)
-cookie=0x23a00002,table=0,priority=200,ip,in_port=1,nw_src=10.0.0.20 actions=mod_nw_src:192.0.2.1,resubmit(,10)
-cookie=0x23a00003,table=0,priority=0 actions=drop
-cookie=0x23a00004,table=10,priority=200,ip,nw_src=10.0.0.10 actions=output:2
-cookie=0x23a00005,table=10,priority=200,ip,nw_src=10.0.0.20 actions=output:3
-cookie=0x23a00006,table=10,priority=0 actions=drop
+cookie=0x22a00001,table=0,priority=200,ip,in_port=1,nw_src=10.0.0.10 actions=mod_nw_src:192.0.2.1,resubmit(,10)
+cookie=0x22a00002,table=0,priority=200,ip,in_port=1,nw_src=10.0.0.20 actions=mod_nw_src:192.0.2.1,resubmit(,10)
+cookie=0x22a00003,table=0,priority=0 actions=drop
+cookie=0x22a00004,table=10,priority=200,ip,nw_src=10.0.0.10 actions=output:2
+cookie=0x22a00005,table=10,priority=200,ip,nw_src=10.0.0.20 actions=output:3
+cookie=0x22a00006,table=10,priority=0 actions=drop
 EOF
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-regproof
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x23a00001, duration=0.007s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,in_port=1,nw_src=10.0.0.10 actions=set_field:192.0.2.1->ip_src,resubmit(,10)
- cookie=0x23a00002, duration=0.007s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,in_port=1,nw_src=10.0.0.20 actions=set_field:192.0.2.1->ip_src,resubmit(,10)
- cookie=0x23a00003, duration=0.007s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
- cookie=0x23a00004, duration=0.007s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,nw_src=10.0.0.10 actions=output:2
- cookie=0x23a00005, duration=0.007s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,nw_src=10.0.0.20 actions=output:3
- cookie=0x23a00006, duration=0.007s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+ cookie=0x22a00001, duration=0.007s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,in_port=1,nw_src=10.0.0.10 actions=set_field:192.0.2.1->ip_src,resubmit(,10)
+ cookie=0x22a00002, duration=0.007s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,in_port=1,nw_src=10.0.0.20 actions=set_field:192.0.2.1->ip_src,resubmit(,10)
+ cookie=0x22a00003, duration=0.007s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+ cookie=0x22a00004, duration=0.007s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,nw_src=10.0.0.10 actions=output:2
+ cookie=0x22a00005, duration=0.007s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,nw_src=10.0.0.20 actions=output:3
+ cookie=0x22a00006, duration=0.007s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
 $ sudo ovs-appctl ofproto/trace br-regproof "in_port=1,eth_src=00:00:00:00:00:aa,eth_dst=00:00:00:00:00:bb,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.40,nw_ttl=64,icmp_type=8"
 Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:aa,dl_dst=00:00:00:00:00:bb,nw_src=10.0.0.10,nw_dst=10.0.0.40,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-regproof")
 ---------------------
- 0. ip,in_port=1,nw_src=10.0.0.10, priority 200, cookie 0x23a00001
+ 0. ip,in_port=1,nw_src=10.0.0.10, priority 200, cookie 0x22a00001
     set_field:192.0.2.1->ip_src
     resubmit(,10)
-10. priority 0, cookie 0x23a00006
+10. priority 0, cookie 0x22a00006
     drop
 
 Final flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:aa,dl_dst=00:00:00:00:00:bb,nw_src=192.0.2.1,nw_dst=10.0.0.40,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
@@ -205,10 +217,10 @@ Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:aa,dl_dst=00:00:00:00
 
 bridge("br-regproof")
 ---------------------
- 0. ip,in_port=1,nw_src=10.0.0.20, priority 200, cookie 0x23a00002
+ 0. ip,in_port=1,nw_src=10.0.0.20, priority 200, cookie 0x22a00002
     set_field:192.0.2.1->ip_src
     resubmit(,10)
-10. priority 0, cookie 0x23a00006
+10. priority 0, cookie 0x22a00006
     drop
 
 Final flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:aa,dl_dst=00:00:00:00:00:bb,nw_src=192.0.2.1,nw_dst=10.0.0.40,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
@@ -224,54 +236,54 @@ Positive control now. The only change is that table 0 additionally writes a one-
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-regproof
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-regproof - <<'EOF'
-cookie=0x23a10001,table=0,priority=200,ip,in_port=1,nw_src=10.0.0.10 actions=load:0x1->NXM_NX_REG0[0],mod_nw_src:192.0.2.1,resubmit(,10)
-cookie=0x23a10002,table=0,priority=200,ip,in_port=1,nw_src=10.0.0.20 actions=load:0x0->NXM_NX_REG0[0],mod_nw_src:192.0.2.1,resubmit(,10)
-cookie=0x23a10003,table=0,priority=0 actions=drop
-cookie=0x23a10004,table=10,priority=200,ip,reg0=0x1/0x1 actions=output:2
-cookie=0x23a10005,table=10,priority=190,ip,reg0=0x0/0x1 actions=output:3
-cookie=0x23a10006,table=10,priority=0 actions=drop
+cookie=0x22a10001,table=0,priority=200,ip,in_port=1,nw_src=10.0.0.10 actions=load:0x1->NXM_NX_REG0[0],mod_nw_src:192.0.2.1,resubmit(,10)
+cookie=0x22a10002,table=0,priority=200,ip,in_port=1,nw_src=10.0.0.20 actions=load:0x0->NXM_NX_REG0[0],mod_nw_src:192.0.2.1,resubmit(,10)
+cookie=0x22a10003,table=0,priority=0 actions=drop
+cookie=0x22a10004,table=10,priority=200,ip,reg0=0x1/0x1 actions=output:2
+cookie=0x22a10005,table=10,priority=190,ip,reg0=0x0/0x1 actions=output:3
+cookie=0x22a10006,table=10,priority=0 actions=drop
 EOF
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-regproof
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x23a10001, duration=0.009s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,in_port=1,nw_src=10.0.0.10 actions=set_field:0x1/0x1->reg0,set_field:192.0.2.1->ip_src,resubmit(,10)
- cookie=0x23a10002, duration=0.009s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,in_port=1,nw_src=10.0.0.20 actions=set_field:0/0x1->reg0,set_field:192.0.2.1->ip_src,resubmit(,10)
- cookie=0x23a10003, duration=0.009s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
- cookie=0x23a10004, duration=0.009s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,reg0=0x1/0x1 actions=output:2
- cookie=0x23a10005, duration=0.009s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=190,ip,reg0=0/0x1 actions=output:3
- cookie=0x23a10006, duration=0.009s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+ cookie=0x22a10001, duration=0.010s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,in_port=1,nw_src=10.0.0.10 actions=set_field:0x1/0x1->reg0,set_field:192.0.2.1->ip_src,resubmit(,10)
+ cookie=0x22a10002, duration=0.010s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,in_port=1,nw_src=10.0.0.20 actions=set_field:0/0x1->reg0,set_field:192.0.2.1->ip_src,resubmit(,10)
+ cookie=0x22a10003, duration=0.010s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+ cookie=0x22a10004, duration=0.010s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,reg0=0x1/0x1 actions=output:2
+ cookie=0x22a10005, duration=0.010s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=190,ip,reg0=0/0x1 actions=output:3
+ cookie=0x22a10006, duration=0.010s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
 $ sudo ovs-appctl ofproto/trace br-regproof "in_port=1,eth_src=00:00:00:00:00:aa,eth_dst=00:00:00:00:00:bb,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.40,nw_ttl=64,icmp_type=8"
 Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:aa,dl_dst=00:00:00:00:00:bb,nw_src=10.0.0.10,nw_dst=10.0.0.40,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-regproof")
 ---------------------
- 0. ip,in_port=1,nw_src=10.0.0.10, priority 200, cookie 0x23a10001
+ 0. ip,in_port=1,nw_src=10.0.0.10, priority 200, cookie 0x22a10001
     set_field:0x1/0x1->reg0
     set_field:192.0.2.1->ip_src
     resubmit(,10)
-10. ip,reg0=0x1/0x1, priority 200, cookie 0x23a10004
+10. ip,reg0=0x1/0x1, priority 200, cookie 0x22a10004
     output:2
 
 Final flow: icmp,reg0=0x1,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:aa,dl_dst=00:00:00:00:00:bb,nw_src=192.0.2.1,nw_dst=10.0.0.40,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 Megaflow: recirc_id=0,eth,icmp,in_port=1,nw_src=10.0.0.10,nw_frag=no
-Datapath actions: set(ipv4(src=192.0.2.1)),3
+Datapath actions: set(ipv4(src=192.0.2.1)),8
 $ sudo ovs-appctl ofproto/trace br-regproof "in_port=1,eth_src=00:00:00:00:00:aa,eth_dst=00:00:00:00:00:bb,icmp,nw_src=10.0.0.20,nw_dst=10.0.0.40,nw_ttl=64,icmp_type=8"
 Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:aa,dl_dst=00:00:00:00:00:bb,nw_src=10.0.0.20,nw_dst=10.0.0.40,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-regproof")
 ---------------------
- 0. ip,in_port=1,nw_src=10.0.0.20, priority 200, cookie 0x23a10002
+ 0. ip,in_port=1,nw_src=10.0.0.20, priority 200, cookie 0x22a10002
     set_field:0/0x1->reg0
     set_field:192.0.2.1->ip_src
     resubmit(,10)
-10. ip,reg0=0/0x1, priority 190, cookie 0x23a10005
+10. ip,reg0=0/0x1, priority 190, cookie 0x22a10005
     output:3
 
 Final flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:aa,dl_dst=00:00:00:00:00:bb,nw_src=192.0.2.1,nw_dst=10.0.0.40,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 Megaflow: recirc_id=0,eth,icmp,in_port=1,nw_src=10.0.0.20,nw_frag=no
-Datapath actions: set(ipv4(src=192.0.2.1)),4
+Datapath actions: set(ipv4(src=192.0.2.1)),9
 ```
 
-Both packets still end up with the identical current source `192.0.2.1` in their final flow, exactly as before. But this time table 10 makes two different decisions: Packet A matches `reg0=0x1/0x1` and outputs port 2, while Packet B matches `reg0=0/0x1` and outputs port 3, shown in the differing `Datapath actions:` lines, `set(ipv4(src=192.0.2.1)),3` against `set(ipv4(src=192.0.2.1)),4`. Nothing else changed between the negative and positive pipelines except the addition of the register write and the register-based match. The register bit is the only reason table 10 can now tell these two packets apart.
+Both packets still end up with the identical current source `192.0.2.1` in their final flow, exactly as before. But this time table 10 makes two different decisions: Packet A matches `reg0=0x1/0x1` and outputs port 2, while Packet B matches `reg0=0/0x1` and outputs port 3, shown in the differing `Datapath actions:` lines. The exact trailing port number after the `set(ipv4(...))` action is a datapath port number assigned by this run, not a fixed value; what matters is that the two lines differ from each other, `set(ipv4(src=192.0.2.1)),8` against `set(ipv4(src=192.0.2.1)),9` in this capture. Nothing else changed between the negative and positive pipelines except the addition of the register write and the register-based match. The register bit is the only reason table 10 can now tell these two packets apart.
 
 State the principle precisely, because it is easy to overstate. This is not a claim that OVS specifically, or numbered registers specifically, are the only conceivable way to solve this problem. It is a claim about information: once a fact is erased from every field a downstream table can see, no downstream table can recover that fact by matching fields, no matter how the match rules are written. Something has to carry the fact forward instead. In OVS, the practical carriers for this are a numbered register, the OpenFlow `metadata` field, described as a scratch pad standardized in OpenFlow 1.1 and documented at `include/openvswitch/meta-flow.h:685-699`, or a design that avoids the problem altogether by deciding final policy before the rewrite happens, or by keeping the two classes on separate table paths so they never actually converge. Both `metadata` and the numbered registers described in this lab share the same defining property, an initial value of zero and read and write access for the whole pipeline traversal, documented at `include/openvswitch/meta-flow.h:985-1075`. A register is not magic. It is one of a small number of tools that can hold a fact whose source has already been overwritten, and it happens to be the tool OVS gives you sixteen independent copies of.
 
@@ -549,13 +561,13 @@ Read `be32` as a statement about the field's representation at the meta-flow and
 
 Four more facts from that same comment shape this entire lab.
 
-Its initial value is 0. This is why a fresh ordinary data-plane packet always reads an untouched register as zero. `miniflow_expand()` clears the destination before expanding extracted fields, confirmed at `lib/flow.c:3447-3452`. Keep the qualifier fresh ordinary ingress rather than every packet, always: an OpenFlow 1.5 packet-out can supply register metadata at ingress, confirmed at `lib/ofp-packet.c:1084-1091`; `ofproto/trace` can be handed a nonzero register in its synthetic input; and a frozen continuation, which Lab 24 covers, can restore earlier values. None of those three exceptions appears in this lab. All ten experiments here begin from fresh ordinary ingress.
+Its initial value is 0. This is why a fresh ordinary data-plane packet always reads an untouched register as zero. `miniflow_expand()` clears the destination before expanding extracted fields, confirmed at `lib/flow.c:3447-3452`. Keep the qualifier fresh ordinary ingress rather than every packet, always: an OpenFlow packet-out can supply flow metadata at ingress, since `ofputil_decode_packet_out()` pulls an OXM match into `po->flow_metadata` from the packet-out message itself (`lib/ofp-packet.c:1084-1091`); `ofproto/trace` can be handed a nonzero register in its synthetic input; and a frozen continuation, which Lab 23 covers, can restore earlier values. None of those three exceptions appears in this lab. All ten experiments here begin from fresh ordinary ingress.
 
-It is maskable bitwise. Strictly, maskability describes matching: you can match on selected bits and ignore the rest, documented at `lib/meta-flow.xml:743-756`. Partial writes come from a different property entirely, that the field has read and write access and that OVS actions accept a subfield as a destination, validated at `lib/ofp-actions.c:3286-3327` and `lib/meta-flow.c:1754-1782`. Both together are what make bit-level flag work possible, and Experiments 2 and 3 use each property separately so you see the difference rather than take it on faith.
+It is maskable bitwise. Strictly, maskability describes matching: you can match on selected bits and ignore the rest, documented at `lib/meta-flow.xml:743-756`. Partial writes come from a different property entirely, that the field has read and write access and that OVS actions accept a subfield as a destination, validated at `lib/ofp-actions.c:3286-3327` and `lib/meta-flow.c:3249-3275` (`mf_write_subfield_flow` and `mf_write_subfield`). Both together are what make bit-level flag work possible, and Experiments 2 and 3 use each property separately so you see the difference rather than take it on faith.
 
 Its NXM name, the token you type in a flow, is `NXM_NX_REG0` for register 0. NXM means Nicira Extensible Match, the naming scheme OVS uses for fields that predate the OpenFlow standard's own names.
 
-The sixteen numbered registers are also addressable as eight 64-bit registers named `xreg0` through `xreg7`, and four 128-bit registers named `xxreg0` through `xxreg3`. These are not additional storage; they are wider windows onto the same bits, confirmed by the alias accessors at `lib/flow.h:140-173`. OpenFlow 1.5 standardized the 64-bit packet register concept; OVS separately accepted the `OXM_OF_PKT_REG<N>` encoding in an OpenFlow 1.3 context beginning with OVS 2.4. Both facts appear together at `include/openvswitch/meta-flow.h:1032-1056`:
+The sixteen numbered registers are also addressable as eight 64-bit registers named `xreg0` through `xreg7`, and four 128-bit registers named `xxreg0` through `xxreg3`. These are not additional storage; they are wider windows onto the same bits, confirmed by the alias accessors at `lib/flow.h:140-173`. OpenFlow 1.5 standardized the 64-bit packet register concept; OVS separately accepted the `OXM_OF_PKT_REG<N>` encoding in an OpenFlow 1.3 context beginning with OVS 2.4. Both facts appear together at `include/openvswitch/meta-flow.h:1033-1056`:
 
 ```c
 #if FLOW_N_XREGS == 8
@@ -589,7 +601,7 @@ The `system` datapath used in this lab is the Linux kernel datapath. OVS's users
 
 The in-tree design FAQ distinguishes OpenFlow rules from datapath flows at `Documentation/faq/design.rst:28-56`. A fast-path packet executes cached datapath actions without replaying every OpenFlow table. The datapath still counts it, and revalidator threads later attribute counter deltas back to the OpenFlow rules that participated in the original translation, confirmed at `ofproto/ofproto-dpif-upcall.c:1224-1265` and `ofproto/ofproto-dpif-upcall.c:2338-2389`. Experiment 4 measures this directly.
 
-The command syntax also crosses these layers. `load` parsing and width validation happen in layer 2, at `lib/ofp-actions.c:3286-3327`. A field update preserves bits outside its written slice, at `lib/meta-flow.c:1754-1782`. Translation in layer 3 then resolves the register-driven decision into concrete layer-4 dependencies and actions. OVS 2.17.9 removes register and OpenFlow metadata masks from the ordinary datapath key during that translation, confirmed at `ofproto/ofproto-dpif-xlate.c:7800-7807` and `lib/flow.c:2088-2098`. Experiment 1 shows you the megaflow line where this matters.
+The command syntax also crosses these layers. `load` parsing and width validation happen in layer 2, at `lib/ofp-actions.c:3286-3327`. A field update preserves bits outside its written slice, at `lib/meta-flow.c:3249-3275`. Translation in layer 3 then resolves the register-driven decision into concrete layer-4 dependencies and actions. OVS 2.17.9 removes register and OpenFlow metadata masks from the ordinary datapath key during that translation, confirmed at `ofproto/ofproto-dpif-xlate.c:7800-7807` and `lib/flow.c:2088-2098`. Experiment 1 shows you the megaflow line where this matters.
 
 ## Topology
 
@@ -805,6 +817,8 @@ system@ovs-system: hit:0 missed:0
     v-d 4/5: (system)
 ```
 
+The `hit` and `missed` counters above are cumulative for the whole datapath since the last restart, not scoped to this bridge; do not expect zero here if other work has touched this host earlier in the same boot. What matters for this baseline is the port mapping, not the counter values.
+
 The slash pairs in `dpif/show` expose the two number spaces at once. For example, `v-b 2/3` means OpenFlow port 2 and datapath port 3 in this run. An `ofport` of `-1`, or any number other than the value you requested, means the request did not take effect; stop and correct it before proceeding, because every experiment below references these numbers by the OpenFlow side.
 
 Every multi-rule pipeline installed below uses an OpenFlow bundle, `--bundle add-flows`. A bundle commits the complete set of flow modifications atomically, so traffic cannot observe a half-installed policy. Every table used in every experiment also carries an explicit priority-0 miss rule, so "no rule matched" is always a visible, intentional `drop` in the dump rather than an unstated implicit behavior.
@@ -821,26 +835,26 @@ State walk: fresh ingress has zeroed registers; table 0 writes 1 to `reg0`; the 
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x23010001,table=0,priority=100,ip,in_port=1 actions=load:0x1->NXM_NX_REG0[],resubmit(,10)
-cookie=0x23010002,table=0,priority=0 actions=drop
-cookie=0x23010003,table=10,priority=100,ip,reg0=0x1 actions=output:2
-cookie=0x23010004,table=10,priority=0 actions=drop
+cookie=0x22010001,table=0,priority=100,ip,in_port=1 actions=load:0x1->NXM_NX_REG0[],resubmit(,10)
+cookie=0x22010002,table=0,priority=0 actions=drop
+cookie=0x22010003,table=10,priority=100,ip,reg0=0x1 actions=output:2
+cookie=0x22010004,table=10,priority=0 actions=drop
 EOF
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x23010001, duration=0.008s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip,in_port=1 actions=set_field:0x1->reg0,resubmit(,10)
- cookie=0x23010002, duration=0.008s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
- cookie=0x23010003, duration=0.008s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip,reg0=0x1 actions=output:2
- cookie=0x23010004, duration=0.008s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+ cookie=0x22010001, duration=0.008s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip,in_port=1 actions=set_field:0x1->reg0,resubmit(,10)
+ cookie=0x22010002, duration=0.008s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+ cookie=0x22010003, duration=0.008s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip,reg0=0x1 actions=output:2
+ cookie=0x22010004, duration=0.008s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
 $ sudo ovs-appctl ofproto/trace br-reg "in_port=1,eth_src=00:00:00:00:00:0a,eth_dst=00:00:00:00:00:0b,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_ttl=64,icmp_type=8"
 Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-reg")
 ----------------
- 0. ip,in_port=1, priority 100, cookie 0x23010001
+ 0. ip,in_port=1, priority 100, cookie 0x22010001
     set_field:0x1->reg0
     resubmit(,10)
-10. ip,reg0=0x1, priority 100, cookie 0x23010003
+10. ip,reg0=0x1, priority 100, cookie 0x22010003
     output:2
 
 Final flow: icmp,reg0=0x1,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
@@ -866,21 +880,21 @@ State walk: each valid load updates only its named writable slice while preservi
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x23020001,table=0,priority=100,ip,in_port=1 actions=load:0x1->NXM_NX_REG0[0],load:0x5->NXM_NX_REG0[4..7],resubmit(,10)
-cookie=0x23020002,table=0,priority=0 actions=drop
-cookie=0x23020003,table=10,priority=100,ip actions=output:2
-cookie=0x23020004,table=10,priority=0 actions=drop
+cookie=0x22020001,table=0,priority=100,ip,in_port=1 actions=load:0x1->NXM_NX_REG0[0],load:0x5->NXM_NX_REG0[4..7],resubmit(,10)
+cookie=0x22020002,table=0,priority=0 actions=drop
+cookie=0x22020003,table=10,priority=100,ip actions=output:2
+cookie=0x22020004,table=10,priority=0 actions=drop
 EOF
 $ sudo ovs-appctl ofproto/trace br-reg "in_port=1,eth_src=00:00:00:00:00:0a,eth_dst=00:00:00:00:00:0b,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_ttl=64,icmp_type=8"
 Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-reg")
 ----------------
- 0. ip,in_port=1, priority 100, cookie 0x23020001
+ 0. ip,in_port=1, priority 100, cookie 0x22020001
     set_field:0x1/0x1->reg0
     set_field:0x50/0xf0->reg0
     resubmit(,10)
-10. ip, priority 100, cookie 0x23020003
+10. ip, priority 100, cookie 0x22020003
     output:2
 
 Final flow: icmp,reg0=0x51,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
@@ -896,21 +910,21 @@ Clearing a bit is the same action with the value 0:
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x23020005,table=0,priority=100,ip,in_port=1 actions=load:0xff->NXM_NX_REG0[0..7],load:0->NXM_NX_REG0[2],resubmit(,10)
-cookie=0x23020006,table=0,priority=0 actions=drop
-cookie=0x23020007,table=10,priority=100,ip actions=output:2
-cookie=0x23020008,table=10,priority=0 actions=drop
+cookie=0x22020005,table=0,priority=100,ip,in_port=1 actions=load:0xff->NXM_NX_REG0[0..7],load:0->NXM_NX_REG0[2],resubmit(,10)
+cookie=0x22020006,table=0,priority=0 actions=drop
+cookie=0x22020007,table=10,priority=100,ip actions=output:2
+cookie=0x22020008,table=10,priority=0 actions=drop
 EOF
 $ sudo ovs-appctl ofproto/trace br-reg "in_port=1,eth_src=00:00:00:00:00:0a,eth_dst=00:00:00:00:00:0b,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_ttl=64,icmp_type=8"
 Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-reg")
 ----------------
- 0. ip,in_port=1, priority 100, cookie 0x23020005
+ 0. ip,in_port=1, priority 100, cookie 0x22020005
     set_field:0xff/0xff->reg0
     set_field:0/0x4->reg0
     resubmit(,10)
-10. ip, priority 100, cookie 0x23020007
+10. ip, priority 100, cookie 0x22020007
     output:2
 
 Final flow: icmp,reg0=0xfb,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
@@ -955,22 +969,22 @@ Set two flags, then let both kinds of match compete for the same packet. To make
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x23030001,table=0,priority=100,ip,in_port=1 actions=load:0x1->NXM_NX_REG0[0],load:0x1->NXM_NX_REG0[1],resubmit(,10)
-cookie=0x23030002,table=0,priority=0 actions=drop
-cookie=0x23030003,table=10,priority=200,ip,reg0=0x1 actions=output:2
-cookie=0x23030004,table=10,priority=100,ip,reg0=0x1/0x1 actions=output:3
-cookie=0x23030005,table=10,priority=0 actions=drop
+cookie=0x22030001,table=0,priority=100,ip,in_port=1 actions=load:0x1->NXM_NX_REG0[0],load:0x1->NXM_NX_REG0[1],resubmit(,10)
+cookie=0x22030002,table=0,priority=0 actions=drop
+cookie=0x22030003,table=10,priority=200,ip,reg0=0x1 actions=output:2
+cookie=0x22030004,table=10,priority=100,ip,reg0=0x1/0x1 actions=output:3
+cookie=0x22030005,table=10,priority=0 actions=drop
 EOF
 $ sudo ovs-appctl ofproto/trace br-reg "in_port=1,eth_src=00:00:00:00:00:0a,eth_dst=00:00:00:00:00:0b,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_ttl=64,icmp_type=8"
 Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-reg")
 ----------------
- 0. ip,in_port=1, priority 100, cookie 0x23030001
+ 0. ip,in_port=1, priority 100, cookie 0x22030001
     set_field:0x1/0x1->reg0
     set_field:0x2/0x2->reg0
     resubmit(,10)
-10. ip,reg0=0x1/0x1, priority 100, cookie 0x23030004
+10. ip,reg0=0x1/0x1, priority 100, cookie 0x22030004
     output:3
 
 Final flow: icmp,reg0=0x3,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
@@ -984,7 +998,7 @@ This is the trap. An exact match on a flag bit works perfectly right up until so
 
 The habit to build: when a register holds independent flags, always test them with a mask. Write `reg0=0x1/0x1`, not `reg0=0x1`.
 
-Evidence type: complete `ofproto/trace` simulation. Selection of cookie `0x23030003`, or any final action other than datapath port 4, would disprove the prediction.
+Evidence type: complete `ofproto/trace` simulation. Selection of cookie `0x22030003`, or any final action other than datapath port 4, would disprove the prediction.
 
 ## Experiment 4: live traffic and synchronized counters
 
@@ -1000,12 +1014,12 @@ Everything captured so far came from `ofproto/trace`, a simulator. Now prove the
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x23040001,table=0,priority=100,ip,in_port=1 actions=load:0x1->NXM_NX_REG0[],resubmit(,10)
-cookie=0x23040002,table=0,priority=100,ip,in_port=2 actions=resubmit(,10)
-cookie=0x23040003,table=0,priority=0 actions=drop
-cookie=0x23040004,table=10,priority=100,ip,reg0=0x1 actions=output:2
-cookie=0x23040005,table=10,priority=100,ip,reg0=0 actions=output:1
-cookie=0x23040006,table=10,priority=0 actions=drop
+cookie=0x22040001,table=0,priority=100,ip,in_port=1 actions=load:0x1->NXM_NX_REG0[],resubmit(,10)
+cookie=0x22040002,table=0,priority=100,ip,in_port=2 actions=resubmit(,10)
+cookie=0x22040003,table=0,priority=0 actions=drop
+cookie=0x22040004,table=10,priority=100,ip,reg0=0x1 actions=output:2
+cookie=0x22040005,table=10,priority=100,ip,reg0=0 actions=output:1
+cookie=0x22040006,table=10,priority=0 actions=drop
 EOF
 ```
 
@@ -1027,20 +1041,20 @@ Send real traffic:
 ```bash
 $ sudo ip netns exec ns-a ping -c 2 -W 1 10.0.0.20
 PING 10.0.0.20 (10.0.0.20) 56(84) bytes of data.
-64 bytes from 10.0.0.20: icmp_seq=1 ttl=64 time=0.285 ms
-64 bytes from 10.0.0.20: icmp_seq=2 ttl=64 time=0.052 ms
+64 bytes from 10.0.0.20: icmp_seq=1 ttl=64 time=0.307 ms
+64 bytes from 10.0.0.20: icmp_seq=2 ttl=64 time=0.056 ms
 
 --- 10.0.0.20 ping statistics ---
-2 packets transmitted, 2 received, 0% packet loss, time 1019ms
-rtt min/avg/max/mdev = 0.052/0.168/0.285/0.116 ms
+2 packets transmitted, 2 received, 0% packet loss, time 1013ms
+rtt min/avg/max/mdev = 0.056/0.181/0.307/0.125 ms
 ```
 
 Both pings succeeded. Look at the cached datapath entries immediately, before any synchronization:
 
 ```bash
 $ sudo ovs-appctl dpctl/dump-flows -m | grep 'eth_type(0x0800)'
-ufid:5b32fb25-465a-4536-8891-68ab395dfb8d, recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(v-a),skb_mark(0/0),ct_state(0/0),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:00/00:00:00:00:00:00,dst=00:00:00:00:00:00/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=0.0.0.0/0.0.0.0,dst=0.0.0.0/0.0.0.0,proto=0/0,tos=0/0,ttl=0/0,frag=no), packets:1, bytes:98, used:0.008s, dp:ovs, actions:v-b
-ufid:652fe373-05b2-49eb-aafc-c742ad0ba575, recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(v-b),skb_mark(0/0),ct_state(0/0),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:00/00:00:00:00:00:00,dst=00:00:00:00:00:00/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=0.0.0.0/0.0.0.0,dst=0.0.0.0/0.0.0.0,proto=0/0,tos=0/0,ttl=0/0,frag=no), packets:1, bytes:98, used:0.008s, dp:ovs, actions:v-a
+ufid:2718e195-9091-4657-8269-8be51df7ec0c, recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(v-b),skb_mark(0/0),ct_state(0/0),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:00/00:00:00:00:00:00,dst=00:00:00:00:00:00/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=0.0.0.0/0.0.0.0,dst=0.0.0.0/0.0.0.0,proto=0/0,tos=0/0,ttl=0/0,frag=no), packets:1, bytes:98, used:3.608s, dp:ovs, actions:v-a
+ufid:7f5e9df0-2a01-4178-a99d-0b8631c110a2, recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(v-a),skb_mark(0/0),ct_state(0/0),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:00/00:00:00:00:00:00,dst=00:00:00:00:00:00/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=0.0.0.0/0.0.0.0,dst=0.0.0.0/0.0.0.0,proto=0/0,tos=0/0,ttl=0/0,frag=no), packets:1, bytes:98, used:3.608s, dp:ovs, actions:v-b
 ```
 
 Two pings, so four IP packets crossed the bridge: two echo requests and two echo replies. Each cached megaflow shows `packets:1`. Before you read on, predict what a synchronized OpenFlow dump will show, and write your prediction down. The obvious answer, that the cached packets simply never reach the OpenFlow rule counters, is wrong, and this is the most valuable mistake in the lab to make on purpose.
@@ -1049,12 +1063,12 @@ Two pings, so four IP packets crossed the bridge: two echo requests and two echo
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x23040001, duration=2.013s, table=0, n_packets=2, n_bytes=196, idle_age=0, priority=100,ip,in_port=1 actions=set_field:0x1->reg0,resubmit(,10)
- cookie=0x23040002, duration=2.013s, table=0, n_packets=2, n_bytes=196, idle_age=0, priority=100,ip,in_port=2 actions=resubmit(,10)
- cookie=0x23040003, duration=2.012s, table=0, n_packets=0, n_bytes=0, idle_age=2, priority=0 actions=drop
- cookie=0x23040004, duration=2.012s, table=10, n_packets=2, n_bytes=196, idle_age=0, priority=100,ip,reg0=0x1 actions=output:2
- cookie=0x23040005, duration=2.012s, table=10, n_packets=2, n_bytes=196, idle_age=0, priority=100,ip,reg0=0 actions=output:1
- cookie=0x23040006, duration=2.012s, table=10, n_packets=0, n_bytes=0, idle_age=2, priority=0 actions=drop
+ cookie=0x22040001, duration=5.521s, table=0, n_packets=2, n_bytes=196, idle_age=3, priority=100,ip,in_port=1 actions=set_field:0x1->reg0,resubmit(,10)
+ cookie=0x22040002, duration=5.521s, table=0, n_packets=2, n_bytes=196, idle_age=3, priority=100,ip,in_port=2 actions=resubmit(,10)
+ cookie=0x22040003, duration=5.521s, table=0, n_packets=0, n_bytes=0, idle_age=5, priority=0 actions=drop
+ cookie=0x22040004, duration=5.521s, table=10, n_packets=2, n_bytes=196, idle_age=3, priority=100,ip,reg0=0x1 actions=output:2
+ cookie=0x22040005, duration=5.521s, table=10, n_packets=2, n_bytes=196, idle_age=3, priority=100,ip,reg0=0 actions=output:1
+ cookie=0x22040006, duration=5.521s, table=10, n_packets=0, n_bytes=0, idle_age=5, priority=0 actions=drop
 ```
 
 Every IP rule reads `n_packets=2`. This is real evidence, and it is worth reading carefully.
@@ -1090,18 +1104,18 @@ $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-appctl dpctl/del-flows
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x23040101,table=0,priority=100,ip,in_port=1 actions=check_pkt_larger(200)->NXM_NX_REG0[0],resubmit(,1)
-cookie=0x23040102,table=1,priority=100,ip,reg0=0x1/0x1 actions=output:3
-cookie=0x23040103,table=1,priority=100,ip,reg0=0x0/0x1 actions=output:4
-cookie=0x23040104,table=1,priority=0 actions=drop
+cookie=0x22040101,table=0,priority=100,ip,in_port=1 actions=check_pkt_larger(200)->NXM_NX_REG0[0],resubmit(,1)
+cookie=0x22040102,table=1,priority=100,ip,reg0=0x1/0x1 actions=output:3
+cookie=0x22040103,table=1,priority=100,ip,reg0=0x0/0x1 actions=output:4
+cookie=0x22040104,table=1,priority=0 actions=drop
 EOF
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x23040101, duration=0.508s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip,in_port=1 actions=check_pkt_larger(200)->NXM_NX_REG0[0],resubmit(,1)
- cookie=0x23040102, duration=0.508s, table=1, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip,reg0=0x1/0x1 actions=output:3
- cookie=0x23040103, duration=0.508s, table=1, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip,reg0=0/0x1 actions=output:4
- cookie=0x23040104, duration=0.508s, table=1, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+ cookie=0x22040101, duration=0.508s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip,in_port=1 actions=check_pkt_larger(200)->NXM_NX_REG0[0],resubmit(,1)
+ cookie=0x22040102, duration=0.508s, table=1, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip,reg0=0x1/0x1 actions=output:3
+ cookie=0x22040103, duration=0.508s, table=1, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip,reg0=0/0x1 actions=output:4
+ cookie=0x22040104, duration=0.508s, table=1, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
 ```
 
 `check_pkt_larger(200)` sets `reg0[0]` when the packet is larger than 200 bytes. Send one 60-byte frame, which is unambiguously smaller, so only the `reg0=0/0x1` rule can be correct for it.
@@ -1135,10 +1149,10 @@ $ sudo ovs-ofctl -O OpenFlow15 packet-out br-reg "in_port=1 packet=${small} acti
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x23040101, duration=1.011s, table=0, n_packets=1, n_bytes=60, idle_age=0, priority=100,ip,in_port=1 actions=check_pkt_larger(200)->NXM_NX_REG0[0],resubmit(,1)
- cookie=0x23040102, duration=1.011s, table=1, n_packets=1, n_bytes=60, idle_age=0, priority=100,ip,reg0=0x1/0x1 actions=output:3
- cookie=0x23040103, duration=1.011s, table=1, n_packets=1, n_bytes=60, idle_age=0, priority=100,ip,reg0=0/0x1 actions=output:4
- cookie=0x23040104, duration=1.011s, table=1, n_packets=0, n_bytes=0, idle_age=1, priority=0 actions=drop
+ cookie=0x22040101, duration=1.011s, table=0, n_packets=1, n_bytes=60, idle_age=0, priority=100,ip,in_port=1 actions=check_pkt_larger(200)->NXM_NX_REG0[0],resubmit(,1)
+ cookie=0x22040102, duration=1.011s, table=1, n_packets=1, n_bytes=60, idle_age=0, priority=100,ip,reg0=0x1/0x1 actions=output:3
+ cookie=0x22040103, duration=1.011s, table=1, n_packets=1, n_bytes=60, idle_age=0, priority=100,ip,reg0=0/0x1 actions=output:4
+ cookie=0x22040104, duration=1.011s, table=1, n_packets=0, n_bytes=0, idle_age=1, priority=0 actions=drop
 ```
 
 One packet, and both mutually exclusive rules report `n_packets=1`. The two rules cannot both have forwarded the same 60-byte frame, and the counters are not corrupt. Two separate things are happening.
@@ -1161,28 +1175,28 @@ State walk: table 0 owns bit 0 and marks local ingress from either trusted port;
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x23050001,table=0,priority=100,ip,in_port=1 actions=load:0x1->NXM_NX_REG0[0],resubmit(,5)
-cookie=0x23050002,table=0,priority=100,ip,in_port=2 actions=resubmit(,5)
-cookie=0x23050003,table=0,priority=0 actions=drop
-cookie=0x23050004,table=5,priority=100,tcp,tp_dst=80 actions=load:0x1->NXM_NX_REG0[1],resubmit(,10)
-cookie=0x23050005,table=5,priority=90,ip actions=resubmit(,10)
-cookie=0x23050006,table=5,priority=0 actions=drop
-cookie=0x23050007,table=10,priority=100,ip,reg0=0x2/0x2 actions=output:2
-cookie=0x23050008,table=10,priority=90,ip actions=output:3
-cookie=0x23050009,table=10,priority=0 actions=drop
+cookie=0x22050001,table=0,priority=100,ip,in_port=1 actions=load:0x1->NXM_NX_REG0[0],resubmit(,5)
+cookie=0x22050002,table=0,priority=100,ip,in_port=2 actions=resubmit(,5)
+cookie=0x22050003,table=0,priority=0 actions=drop
+cookie=0x22050004,table=5,priority=100,tcp,tp_dst=80 actions=load:0x1->NXM_NX_REG0[1],resubmit(,10)
+cookie=0x22050005,table=5,priority=90,ip actions=resubmit(,10)
+cookie=0x22050006,table=5,priority=0 actions=drop
+cookie=0x22050007,table=10,priority=100,ip,reg0=0x2/0x2 actions=output:2
+cookie=0x22050008,table=10,priority=90,ip actions=output:3
+cookie=0x22050009,table=10,priority=0 actions=drop
 EOF
 $ sudo ovs-appctl ofproto/trace br-reg "in_port=1,eth_src=00:00:00:00:00:0a,eth_dst=00:00:00:00:00:0b,tcp,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_ttl=64,tcp_src=40000,tcp_dst=80,tcp_flags=2"
 Flow: tcp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,tp_src=40000,tp_dst=80,tcp_flags=syn
 
 bridge("br-reg")
 ----------------
- 0. ip,in_port=1, priority 100, cookie 0x23050001
+ 0. ip,in_port=1, priority 100, cookie 0x22050001
     set_field:0x1/0x1->reg0
     resubmit(,5)
- 5. tcp,tp_dst=80, priority 100, cookie 0x23050004
+ 5. tcp,tp_dst=80, priority 100, cookie 0x22050004
     set_field:0x2/0x2->reg0
     resubmit(,10)
-10. ip,reg0=0x2/0x2, priority 100, cookie 0x23050007
+10. ip,reg0=0x2/0x2, priority 100, cookie 0x22050007
     output:2
 
 Final flow: tcp,reg0=0x3,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,tp_src=40000,tp_dst=80,tcp_flags=syn
@@ -1193,12 +1207,12 @@ Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00
 
 bridge("br-reg")
 ----------------
- 0. ip,in_port=1, priority 100, cookie 0x23050001
+ 0. ip,in_port=1, priority 100, cookie 0x22050001
     set_field:0x1/0x1->reg0
     resubmit(,5)
- 5. ip, priority 90, cookie 0x23050005
+ 5. ip, priority 90, cookie 0x22050005
     resubmit(,10)
-10. ip, priority 90, cookie 0x23050008
+10. ip, priority 90, cookie 0x22050008
     output:3
 
 Final flow: icmp,reg0=0x1,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
@@ -1267,22 +1281,22 @@ State walk: one `move` copies the current 16-bit OpenFlow ingress-port value int
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x23060001,table=0,priority=100,ip actions=move:NXM_OF_IN_PORT[]->NXM_NX_REG1[0..15],resubmit(,10)
-cookie=0x23060002,table=0,priority=0 actions=drop
-cookie=0x23060003,table=10,priority=100,ip,reg1=0x1 actions=output:3
-cookie=0x23060004,table=10,priority=100,ip,reg1=0x2 actions=output:4
-cookie=0x23060005,table=10,priority=0 actions=drop
+cookie=0x22060001,table=0,priority=100,ip actions=move:NXM_OF_IN_PORT[]->NXM_NX_REG1[0..15],resubmit(,10)
+cookie=0x22060002,table=0,priority=0 actions=drop
+cookie=0x22060003,table=10,priority=100,ip,reg1=0x1 actions=output:3
+cookie=0x22060004,table=10,priority=100,ip,reg1=0x2 actions=output:4
+cookie=0x22060005,table=10,priority=0 actions=drop
 EOF
 $ sudo ovs-appctl ofproto/trace br-reg "in_port=1,eth_src=00:00:00:00:00:0a,eth_dst=00:00:00:00:00:0c,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.30,nw_ttl=64,icmp_type=8"
 Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0c,nw_src=10.0.0.10,nw_dst=10.0.0.30,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-reg")
 ----------------
- 0. ip, priority 100, cookie 0x23060001
+ 0. ip, priority 100, cookie 0x22060001
     move:NXM_OF_IN_PORT[]->NXM_NX_REG1[0..15]
      -> NXM_NX_REG1[0..15] is now 0x1
     resubmit(,10)
-10. ip,reg1=0x1, priority 100, cookie 0x23060003
+10. ip,reg1=0x1, priority 100, cookie 0x22060003
     output:3
 
 Final flow: icmp,reg1=0x1,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0c,nw_src=10.0.0.10,nw_dst=10.0.0.30,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
@@ -1293,11 +1307,11 @@ Flow: icmp,in_port=2,vlan_tci=0x0000,dl_src=00:00:00:00:00:0b,dl_dst=00:00:00:00
 
 bridge("br-reg")
 ----------------
- 0. ip, priority 100, cookie 0x23060001
+ 0. ip, priority 100, cookie 0x22060001
     move:NXM_OF_IN_PORT[]->NXM_NX_REG1[0..15]
      -> NXM_NX_REG1[0..15] is now 0x2
     resubmit(,10)
-10. ip,reg1=0x2, priority 100, cookie 0x23060004
+10. ip,reg1=0x2, priority 100, cookie 0x22060004
     output:4
 
 Final flow: icmp,reg1=0x2,in_port=2,vlan_tci=0x0000,dl_src=00:00:00:00:00:0b,dl_dst=00:00:00:00:00:0d,nw_src=10.0.0.20,nw_dst=10.0.0.40,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
@@ -1321,20 +1335,20 @@ State walk: the first wide write updates the two numbered-register views that al
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x23070001,table=0,priority=100,ip,in_port=1 actions=load:0xaaaaaaaabbbbbbbb->OXM_OF_PKT_REG0[],resubmit(,10)
-cookie=0x23070002,table=0,priority=0 actions=drop
-cookie=0x23070003,table=10,priority=100,ip actions=output:2
-cookie=0x23070004,table=10,priority=0 actions=drop
+cookie=0x22070001,table=0,priority=100,ip,in_port=1 actions=load:0xaaaaaaaabbbbbbbb->OXM_OF_PKT_REG0[],resubmit(,10)
+cookie=0x22070002,table=0,priority=0 actions=drop
+cookie=0x22070003,table=10,priority=100,ip actions=output:2
+cookie=0x22070004,table=10,priority=0 actions=drop
 EOF
 $ sudo ovs-appctl ofproto/trace br-reg "in_port=1,eth_src=00:00:00:00:00:0a,eth_dst=00:00:00:00:00:0b,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_ttl=64,icmp_type=8"
 Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-reg")
 ----------------
- 0. ip,in_port=1, priority 100, cookie 0x23070001
+ 0. ip,in_port=1, priority 100, cookie 0x22070001
     set_field:0xaaaaaaaabbbbbbbb->xreg0
     resubmit(,10)
-10. ip, priority 100, cookie 0x23070003
+10. ip, priority 100, cookie 0x22070003
     output:2
 
 Final flow: icmp,reg0=0xaaaaaaaa,reg1=0xbbbbbbbb,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
@@ -1343,20 +1357,20 @@ Datapath actions: 3
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x23070005,table=0,priority=100,ip,in_port=1 actions=load:0x11111111222222223333333344444444->NXM_NX_XXREG0[],resubmit(,10)
-cookie=0x23070006,table=0,priority=0 actions=drop
-cookie=0x23070007,table=10,priority=100,ip actions=output:2
-cookie=0x23070008,table=10,priority=0 actions=drop
+cookie=0x22070005,table=0,priority=100,ip,in_port=1 actions=load:0x11111111222222223333333344444444->NXM_NX_XXREG0[],resubmit(,10)
+cookie=0x22070006,table=0,priority=0 actions=drop
+cookie=0x22070007,table=10,priority=100,ip actions=output:2
+cookie=0x22070008,table=10,priority=0 actions=drop
 EOF
 $ sudo ovs-appctl ofproto/trace br-reg "in_port=1,eth_src=00:00:00:00:00:0a,eth_dst=00:00:00:00:00:0b,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_ttl=64,icmp_type=8"
 Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-reg")
 ----------------
- 0. ip,in_port=1, priority 100, cookie 0x23070005
+ 0. ip,in_port=1, priority 100, cookie 0x22070005
     set_field:0x11111111222222223333333344444444->xxreg0
     resubmit(,10)
-10. ip, priority 100, cookie 0x23070007
+10. ip, priority 100, cookie 0x22070007
     output:2
 
 Final flow: icmp,reg0=0x11111111,reg1=0x22222222,reg2=0x33333333,reg3=0x44444444,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
@@ -1414,13 +1428,13 @@ $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg2
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x23080001,table=0,priority=100,ip,in_port=1 actions=load:0xabcd->NXM_NX_REG0[],output:10
-cookie=0x23080002,table=0,priority=0 actions=drop
+cookie=0x22080001,table=0,priority=100,ip,in_port=1 actions=load:0xabcd->NXM_NX_REG0[],output:10
+cookie=0x22080002,table=0,priority=0 actions=drop
 EOF
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg2 - <<'EOF'
-cookie=0x23080003,table=0,priority=200,ip,reg0=0xabcd actions=drop
-cookie=0x23080004,table=0,priority=100,ip,reg0=0 actions=drop
-cookie=0x23080005,table=0,priority=0 actions=drop
+cookie=0x22080003,table=0,priority=200,ip,reg0=0xabcd actions=drop
+cookie=0x22080004,table=0,priority=100,ip,reg0=0 actions=drop
+cookie=0x22080005,table=0,priority=0 actions=drop
 EOF
 ```
 
@@ -1434,13 +1448,13 @@ Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00
 
 bridge("br-reg")
 ----------------
- 0. ip,in_port=1, priority 100, cookie 0x23080001
+ 0. ip,in_port=1, priority 100, cookie 0x22080001
     set_field:0xabcd->reg0
     output:10
 
 bridge("br-reg2")
 -----------------
- 0. ip,reg0=0, priority 100, cookie 0x23080004
+ 0. ip,reg0=0, priority 100, cookie 0x22080004
     drop
 
 Final flow: icmp,reg0=0xabcd,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
@@ -1470,9 +1484,9 @@ $ sudo ip netns exec ns-a ip neigh show dev p-a
 10.0.0.20 lladdr 00:00:00:00:00:0b PERMANENT
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg2
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x23080003, duration=6.056s, table=0, n_packets=0, n_bytes=0, idle_age=6, priority=200,ip,reg0=0xabcd actions=drop
- cookie=0x23080004, duration=6.056s, table=0, n_packets=0, n_bytes=0, idle_age=6, priority=100,ip,reg0=0 actions=drop
- cookie=0x23080005, duration=6.056s, table=0, n_packets=0, n_bytes=0, idle_age=6, priority=0 actions=drop
+ cookie=0x22080003, duration=5.542s, table=0, n_packets=0, n_bytes=0, idle_age=5, priority=200,ip,reg0=0xabcd actions=drop
+ cookie=0x22080004, duration=5.542s, table=0, n_packets=0, n_bytes=0, idle_age=5, priority=100,ip,reg0=0 actions=drop
+ cookie=0x22080005, duration=5.542s, table=0, n_packets=0, n_bytes=0, idle_age=5, priority=0 actions=drop
 ```
 
 Both counters start at zero. Send the packets. Expect the ping to fail completely, because both rules on the second bridge drop; that is the experiment's design, not a fault:
@@ -1491,14 +1505,14 @@ Now synchronize the statistics and read which rule the real packets hit:
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg2
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x23080003, duration=8.603s, table=0, n_packets=0, n_bytes=0, idle_age=8, priority=200,ip,reg0=0xabcd actions=drop
- cookie=0x23080004, duration=8.603s, table=0, n_packets=2, n_bytes=196, idle_age=1, priority=100,ip,reg0=0 actions=drop
- cookie=0x23080005, duration=8.603s, table=0, n_packets=0, n_bytes=0, idle_age=8, priority=0 actions=drop
+ cookie=0x22080003, duration=12.532s, table=0, n_packets=0, n_bytes=0, idle_age=12, priority=200,ip,reg0=0xabcd actions=drop
+ cookie=0x22080004, duration=12.532s, table=0, n_packets=2, n_bytes=196, idle_age=5, priority=100,ip,reg0=0 actions=drop
+ cookie=0x22080005, duration=12.532s, table=0, n_packets=0, n_bytes=0, idle_age=12, priority=0 actions=drop
 ```
 
-That is the measurement. Two real packets crossed the patch port into `br-reg2`, and both matched cookie `0x23080004`, the `reg0=0` rule. The `reg0=0xabcd` rule, cookie `0x23080003`, is still at `n_packets=0` despite having the higher priority. Priority only decides between rules that both match, and on the second bridge the `0xabcd` rule never matched at all, because `reg0` really was zero there.
+That is the measurement. Two real packets crossed the patch port into `br-reg2`, and both matched cookie `0x22080004`, the `reg0=0` rule. The `reg0=0xabcd` rule, cookie `0x22080003`, is still at `n_packets=0` despite having the higher priority. Priority only decides between rules that both match, and on the second bridge the `0xabcd` rule never matched at all, because `reg0` really was zero there.
 
-What would have disproved the prediction: any nonzero count on cookie `0x23080003`. That would have meant the value crossed the boundary. It did not.
+What would have disproved the prediction: any nonzero count on cookie `0x22080003`. That would have meant the value crossed the boundary. It did not.
 
 This result concerns the forwarded data plane specifically. A data-plane capture on a veth, a physical underlay interface, or a tunnel cannot recover a numbered register unless policy explicitly encodes selected information into a field that actually gets transmitted. Registers are not automatically among those fields.
 
@@ -1516,7 +1530,7 @@ v-d
 
 Removing `br-reg2` deletes `patch1` along with it, but `patch0` lives on `br-reg` and is not automatically removed just because its peer bridge is gone; it must be deleted explicitly, or it would linger into Experiment 9 as leftover topology that experiment does not need. `list-ports br-reg` confirms only the four original ports remain.
 
-Evidence type for the live half: synchronized live counters, which is the strongest evidence type used against this specific claim in the entire lab. Two honest limits on how far to generalize the result. First, a patch port is not the only kind of internal boundary: `write_actions` defers a write to the action set rather than executing it immediately, and group buckets and `clone` save and restore metadata around their own contents, so "same bridge" does not mean every inner write escapes to the surrounding pipeline; Experiment 10 measures all three. Second, the conntrack continuation created by `ct(table=N)` deliberately freezes and restores the register bank rather than resetting it; Lab 24 measures that case across two physical machines using a Geneve tunnel instead of a patch port, where the consequences of forgetting this boundary are considerably larger.
+Evidence type for the live half: synchronized live counters, which is the strongest evidence type used against this specific claim in the entire lab. Two honest limits on how far to generalize the result. First, a patch port is not the only kind of internal boundary: `write_actions` defers a write to the action set rather than executing it immediately, and group buckets and `clone` save and restore metadata around their own contents, so "same bridge" does not mean every inner write escapes to the surrounding pipeline; Experiment 10 measures all three. Second, the conntrack continuation created by `ct(table=N)` deliberately freezes and restores the register bank rather than resetting it; Lab 23 measures that case across two physical machines using a Geneve tunnel instead of a patch port, where the consequences of forgetting this boundary are considerably larger.
 
 ## Experiment 9: normalize ingress classes to one policy
 
@@ -1532,21 +1546,21 @@ For a case where a register is not just convenient but the only correct choice, 
 
 Ports 1 and 2 are trusted, port 3 is untrusted, and port 4 is the destination the trusted traffic is allowed to reach. The policy table should not care which specific port a packet came from, only which class it belongs to. Table 0 normalizes many ports into one class identifier; the policy table matches only the class.
 
-A naming caution before the rules: this lab calls the value in `reg0[0..3]` an ingress class, not a "trust zone." OVS has an unrelated and very specific concept called a conntrack zone, written `ct(zone=N)`, which Lab 24 uses heavily. The low nibble here is an arbitrary number whose meaning you invented; it has nothing to do with conntrack zones, and the two must never be confused.
+A naming caution before the rules: this lab calls the value in `reg0[0..3]` an ingress class, not a "trust zone." OVS has an unrelated and very specific concept called a conntrack zone, written `ct(zone=N)`, which Lab 23 uses heavily. The low nibble here is an arbitrary number whose meaning you invented; it has nothing to do with conntrack zones, and the two must never be confused.
 
 ```bash
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x23090001,table=0,priority=100,ip,in_port=1 actions=load:0x1->NXM_NX_REG0[0..3],resubmit(,10)
-cookie=0x23090002,table=0,priority=100,ip,in_port=2 actions=load:0x1->NXM_NX_REG0[0..3],resubmit(,10)
-cookie=0x23090003,table=0,priority=100,ip,in_port=3 actions=load:0x2->NXM_NX_REG0[0..3],resubmit(,10)
-cookie=0x23090004,table=0,priority=0 actions=drop
-cookie=0x23090005,table=10,priority=100,ip,reg0=0x1/0xf actions=resubmit(,20)
-cookie=0x23090006,table=10,priority=100,ip,reg0=0x2/0xf actions=drop
-cookie=0x23090007,table=10,priority=0 actions=drop
-cookie=0x23090008,table=20,priority=100,ip actions=output:4
-cookie=0x23090009,table=20,priority=0 actions=drop
+cookie=0x22090001,table=0,priority=100,ip,in_port=1 actions=load:0x1->NXM_NX_REG0[0..3],resubmit(,10)
+cookie=0x22090002,table=0,priority=100,ip,in_port=2 actions=load:0x1->NXM_NX_REG0[0..3],resubmit(,10)
+cookie=0x22090003,table=0,priority=100,ip,in_port=3 actions=load:0x2->NXM_NX_REG0[0..3],resubmit(,10)
+cookie=0x22090004,table=0,priority=0 actions=drop
+cookie=0x22090005,table=10,priority=100,ip,reg0=0x1/0xf actions=resubmit(,20)
+cookie=0x22090006,table=10,priority=100,ip,reg0=0x2/0xf actions=drop
+cookie=0x22090007,table=10,priority=0 actions=drop
+cookie=0x22090008,table=20,priority=100,ip actions=output:4
+cookie=0x22090009,table=20,priority=0 actions=drop
 EOF
 ```
 
@@ -1558,12 +1572,12 @@ Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00
 
 bridge("br-reg")
 ----------------
- 0. ip,in_port=1, priority 100, cookie 0x23090001
+ 0. ip,in_port=1, priority 100, cookie 0x22090001
     set_field:0x1/0xf->reg0
     resubmit(,10)
-10. ip,reg0=0x1/0xf, priority 100, cookie 0x23090005
+10. ip,reg0=0x1/0xf, priority 100, cookie 0x22090005
     resubmit(,20)
-20. ip, priority 100, cookie 0x23090008
+20. ip, priority 100, cookie 0x22090008
     output:4
 
 Final flow: icmp,reg0=0x1,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0d,nw_src=10.0.0.10,nw_dst=10.0.0.40,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
@@ -1574,12 +1588,12 @@ Flow: icmp,in_port=2,vlan_tci=0x0000,dl_src=00:00:00:00:00:0b,dl_dst=00:00:00:00
 
 bridge("br-reg")
 ----------------
- 0. ip,in_port=2, priority 100, cookie 0x23090002
+ 0. ip,in_port=2, priority 100, cookie 0x22090002
     set_field:0x1/0xf->reg0
     resubmit(,10)
-10. ip,reg0=0x1/0xf, priority 100, cookie 0x23090005
+10. ip,reg0=0x1/0xf, priority 100, cookie 0x22090005
     resubmit(,20)
-20. ip, priority 100, cookie 0x23090008
+20. ip, priority 100, cookie 0x22090008
     output:4
 
 Final flow: icmp,reg0=0x1,in_port=2,vlan_tci=0x0000,dl_src=00:00:00:00:00:0b,dl_dst=00:00:00:00:00:0d,nw_src=10.0.0.20,nw_dst=10.0.0.40,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
@@ -1590,10 +1604,10 @@ Flow: icmp,in_port=3,vlan_tci=0x0000,dl_src=00:00:00:00:00:0c,dl_dst=00:00:00:00
 
 bridge("br-reg")
 ----------------
- 0. ip,in_port=3, priority 100, cookie 0x23090003
+ 0. ip,in_port=3, priority 100, cookie 0x22090003
     set_field:0x2/0xf->reg0
     resubmit(,10)
-10. ip,reg0=0x2/0xf, priority 100, cookie 0x23090006
+10. ip,reg0=0x2/0xf, priority 100, cookie 0x22090006
     drop
 
 Final flow: icmp,reg0=0x2,in_port=3,vlan_tci=0x0000,dl_src=00:00:00:00:00:0c,dl_dst=00:00:00:00:00:0d,nw_src=10.0.0.30,nw_dst=10.0.0.40,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
@@ -1629,15 +1643,15 @@ PING 10.0.0.40 (10.0.0.40) 56(84) bytes of data.
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x23090001, duration=10.053s, table=0, n_packets=1, n_bytes=98, idle_age=3, priority=100,ip,in_port=1 actions=set_field:0x1/0xf->reg0,resubmit(,10)
- cookie=0x23090002, duration=10.053s, table=0, n_packets=1, n_bytes=98, idle_age=2, priority=100,ip,in_port=2 actions=set_field:0x1/0xf->reg0,resubmit(,10)
- cookie=0x23090003, duration=10.053s, table=0, n_packets=1, n_bytes=98, idle_age=1, priority=100,ip,in_port=3 actions=set_field:0x2/0xf->reg0,resubmit(,10)
- cookie=0x23090004, duration=10.053s, table=0, n_packets=6, n_bytes=252, idle_age=0, priority=0 actions=drop
- cookie=0x23090005, duration=10.053s, table=10, n_packets=2, n_bytes=196, idle_age=2, priority=100,ip,reg0=0x1/0xf actions=resubmit(,20)
- cookie=0x23090006, duration=10.053s, table=10, n_packets=1, n_bytes=98, idle_age=1, priority=100,ip,reg0=0x2/0xf actions=drop
- cookie=0x23090007, duration=10.053s, table=10, n_packets=0, n_bytes=0, idle_age=10, priority=0 actions=drop
- cookie=0x23090008, duration=10.053s, table=20, n_packets=2, n_bytes=196, idle_age=2, priority=100,ip actions=output:4
- cookie=0x23090009, duration=10.053s, table=20, n_packets=0, n_bytes=0, idle_age=10, priority=0 actions=drop
+ cookie=0x22090001, duration=21.553s, table=0, n_packets=1, n_bytes=98, idle_age=13, priority=100,ip,in_port=1 actions=set_field:0x1/0xf->reg0,resubmit(,10)
+ cookie=0x22090002, duration=21.553s, table=0, n_packets=1, n_bytes=98, idle_age=12, priority=100,ip,in_port=2 actions=set_field:0x1/0xf->reg0,resubmit(,10)
+ cookie=0x22090003, duration=21.553s, table=0, n_packets=1, n_bytes=98, idle_age=11, priority=100,ip,in_port=3 actions=set_field:0x2/0xf->reg0,resubmit(,10)
+ cookie=0x22090004, duration=21.553s, table=0, n_packets=6, n_bytes=252, idle_age=10, priority=0 actions=drop
+ cookie=0x22090005, duration=21.553s, table=10, n_packets=2, n_bytes=196, idle_age=12, priority=100,ip,reg0=0x1/0xf actions=resubmit(,20)
+ cookie=0x22090006, duration=21.553s, table=10, n_packets=1, n_bytes=98, idle_age=11, priority=100,ip,reg0=0x2/0xf actions=drop
+ cookie=0x22090007, duration=21.553s, table=10, n_packets=0, n_bytes=0, idle_age=21, priority=0 actions=drop
+ cookie=0x22090008, duration=21.553s, table=20, n_packets=2, n_bytes=196, idle_age=12, priority=100,ip actions=output:4
+ cookie=0x22090009, duration=21.553s, table=20, n_packets=0, n_bytes=0, idle_age=21, priority=0 actions=drop
 ```
 
 The relevant invariant is table 20 counting two trusted requests and the class-2 rule counting one untrusted request. The table-0 miss rule also counted neighbor-resolution traffic generated by the destination when it attempted replies to the pings; that traffic is not part of the IPv4 class assertion and is not something you need to control for here.
@@ -1680,24 +1694,24 @@ See the failure on purpose. Rebuild the pipeline so that a trusted port doubles 
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x2309f001,table=0,priority=100,ip,in_port=2 actions=load:0x1->NXM_NX_REG0[0..3],resubmit(,10)
-cookie=0x2309f002,table=0,priority=0 actions=drop
-cookie=0x2309f003,table=10,priority=100,ip,reg0=0x1/0xf actions=resubmit(,20)
-cookie=0x2309f004,table=10,priority=0 actions=drop
-cookie=0x2309f005,table=20,priority=100,ip actions=output:2
-cookie=0x2309f006,table=20,priority=0 actions=drop
+cookie=0x2209f001,table=0,priority=100,ip,in_port=2 actions=load:0x1->NXM_NX_REG0[0..3],resubmit(,10)
+cookie=0x2209f002,table=0,priority=0 actions=drop
+cookie=0x2209f003,table=10,priority=100,ip,reg0=0x1/0xf actions=resubmit(,20)
+cookie=0x2209f004,table=10,priority=0 actions=drop
+cookie=0x2209f005,table=20,priority=100,ip actions=output:2
+cookie=0x2209f006,table=20,priority=0 actions=drop
 EOF
 $ sudo ovs-appctl ofproto/trace br-reg "in_port=2,eth_src=00:00:00:00:00:0b,eth_dst=00:00:00:00:00:0d,icmp,nw_src=10.0.0.20,nw_dst=10.0.0.40,nw_ttl=64,icmp_type=8"
 Flow: icmp,in_port=2,vlan_tci=0x0000,dl_src=00:00:00:00:00:0b,dl_dst=00:00:00:00:00:0d,nw_src=10.0.0.20,nw_dst=10.0.0.40,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-reg")
 ----------------
- 0. ip,in_port=2, priority 100, cookie 0x2309f001
+ 0. ip,in_port=2, priority 100, cookie 0x2209f001
     set_field:0x1/0xf->reg0
     resubmit(,10)
-10. ip,reg0=0x1/0xf, priority 100, cookie 0x2309f003
+10. ip,reg0=0x1/0xf, priority 100, cookie 0x2209f003
     resubmit(,20)
-20. ip, priority 100, cookie 0x2309f005
+20. ip, priority 100, cookie 0x2209f005
     output:2
      >> skipping output to input port
 
@@ -1716,15 +1730,15 @@ Restore the working pipeline before continuing to Experiment 10:
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x23090001,table=0,priority=100,ip,in_port=1 actions=load:0x1->NXM_NX_REG0[0..3],resubmit(,10)
-cookie=0x23090002,table=0,priority=100,ip,in_port=2 actions=load:0x1->NXM_NX_REG0[0..3],resubmit(,10)
-cookie=0x23090003,table=0,priority=100,ip,in_port=3 actions=load:0x2->NXM_NX_REG0[0..3],resubmit(,10)
-cookie=0x23090004,table=0,priority=0 actions=drop
-cookie=0x23090005,table=10,priority=100,ip,reg0=0x1/0xf actions=resubmit(,20)
-cookie=0x23090006,table=10,priority=100,ip,reg0=0x2/0xf actions=drop
-cookie=0x23090007,table=10,priority=0 actions=drop
-cookie=0x23090008,table=20,priority=100,ip actions=output:4
-cookie=0x23090009,table=20,priority=0 actions=drop
+cookie=0x22090001,table=0,priority=100,ip,in_port=1 actions=load:0x1->NXM_NX_REG0[0..3],resubmit(,10)
+cookie=0x22090002,table=0,priority=100,ip,in_port=2 actions=load:0x1->NXM_NX_REG0[0..3],resubmit(,10)
+cookie=0x22090003,table=0,priority=100,ip,in_port=3 actions=load:0x2->NXM_NX_REG0[0..3],resubmit(,10)
+cookie=0x22090004,table=0,priority=0 actions=drop
+cookie=0x22090005,table=10,priority=100,ip,reg0=0x1/0xf actions=resubmit(,20)
+cookie=0x22090006,table=10,priority=100,ip,reg0=0x2/0xf actions=drop
+cookie=0x22090007,table=10,priority=0 actions=drop
+cookie=0x22090008,table=20,priority=100,ip actions=output:4
+cookie=0x22090009,table=20,priority=0 actions=drop
 EOF
 ```
 
@@ -1746,22 +1760,22 @@ State walk: `write_actions` adds the register write to a delayed action set rath
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x23100001,table=0,priority=100,ip,in_port=1 actions=write_actions(load:0x1->NXM_NX_REG0[]),goto_table:10
-cookie=0x23100002,table=0,priority=0 actions=drop
-cookie=0x23100003,table=10,priority=100,ip,reg0=0 actions=write_actions(output:2)
-cookie=0x23100004,table=10,priority=100,ip,reg0=0x1 actions=write_actions(output:3)
-cookie=0x23100005,table=10,priority=0 actions=drop
+cookie=0x22100001,table=0,priority=100,ip,in_port=1 actions=write_actions(load:0x1->NXM_NX_REG0[]),goto_table:10
+cookie=0x22100002,table=0,priority=0 actions=drop
+cookie=0x22100003,table=10,priority=100,ip,reg0=0 actions=write_actions(output:2)
+cookie=0x22100004,table=10,priority=100,ip,reg0=0x1 actions=write_actions(output:3)
+cookie=0x22100005,table=10,priority=0 actions=drop
 EOF
 $ sudo ovs-appctl ofproto/trace br-reg "in_port=1,eth_src=00:00:00:00:00:0a,eth_dst=00:00:00:00:00:0b,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_ttl=64,icmp_type=8"
 Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-reg")
 ----------------
- 0. ip,in_port=1, priority 100, cookie 0x23100001
+ 0. ip,in_port=1, priority 100, cookie 0x22100001
     write_actions(set_field:0x1->reg0)
      -> action set is empty
     goto_table:10
-    10. ip,reg0=0, priority 100, cookie 0x23100003
+    10. ip,reg0=0, priority 100, cookie 0x22100003
             write_actions(output:2)
              -> action set is: set_field:0x1->reg0,output:2
 --. Executing action set:
@@ -1789,27 +1803,27 @@ $ sudo ovs-ofctl -O OpenFlow15 del-groups br-reg
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 add-group br-reg "group_id=1,type=all,bucket=load:0x1->NXM_NX_REG0[],resubmit(,10)"
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x23100011,table=0,priority=100,ip,in_port=1 actions=group:1,resubmit(,20)
-cookie=0x23100012,table=0,priority=0 actions=drop
-cookie=0x23100013,table=10,priority=100,ip,reg0=0x1 actions=output:2
-cookie=0x23100014,table=10,priority=0 actions=drop
-cookie=0x23100015,table=20,priority=100,ip,reg0=0 actions=output:3
-cookie=0x23100016,table=20,priority=0 actions=drop
+cookie=0x22100011,table=0,priority=100,ip,in_port=1 actions=group:1,resubmit(,20)
+cookie=0x22100012,table=0,priority=0 actions=drop
+cookie=0x22100013,table=10,priority=100,ip,reg0=0x1 actions=output:2
+cookie=0x22100014,table=10,priority=0 actions=drop
+cookie=0x22100015,table=20,priority=100,ip,reg0=0 actions=output:3
+cookie=0x22100016,table=20,priority=0 actions=drop
 EOF
 $ sudo ovs-appctl ofproto/trace br-reg "in_port=1,eth_src=00:00:00:00:00:0a,eth_dst=00:00:00:00:00:0b,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_ttl=64,icmp_type=8"
 Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-reg")
 ----------------
- 0. ip,in_port=1, priority 100, cookie 0x23100011
+ 0. ip,in_port=1, priority 100, cookie 0x22100011
     group:1
     bucket 0
             set_field:0x1->reg0
             resubmit(,10)
-        10. ip,reg0=0x1, priority 100, cookie 0x23100013
+        10. ip,reg0=0x1, priority 100, cookie 0x22100013
             output:2
     resubmit(,20)
-20. ip,reg0=0, priority 100, cookie 0x23100015
+20. ip,reg0=0, priority 100, cookie 0x22100015
     output:3
 
 Final flow: unchanged
@@ -1832,26 +1846,26 @@ $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-ofctl -O OpenFlow15 del-groups br-reg
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x23100021,table=0,priority=100,ip,in_port=1 actions=clone(load:0x1->NXM_NX_REG0[],resubmit(,10)),resubmit(,20)
-cookie=0x23100022,table=0,priority=0 actions=drop
-cookie=0x23100023,table=10,priority=100,ip,reg0=0x1 actions=output:2
-cookie=0x23100024,table=10,priority=0 actions=drop
-cookie=0x23100025,table=20,priority=100,ip,reg0=0 actions=output:3
-cookie=0x23100026,table=20,priority=0 actions=drop
+cookie=0x22100021,table=0,priority=100,ip,in_port=1 actions=clone(load:0x1->NXM_NX_REG0[],resubmit(,10)),resubmit(,20)
+cookie=0x22100022,table=0,priority=0 actions=drop
+cookie=0x22100023,table=10,priority=100,ip,reg0=0x1 actions=output:2
+cookie=0x22100024,table=10,priority=0 actions=drop
+cookie=0x22100025,table=20,priority=100,ip,reg0=0 actions=output:3
+cookie=0x22100026,table=20,priority=0 actions=drop
 EOF
 $ sudo ovs-appctl ofproto/trace br-reg "in_port=1,eth_src=00:00:00:00:00:0a,eth_dst=00:00:00:00:00:0b,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_ttl=64,icmp_type=8"
 Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-reg")
 ----------------
- 0. ip,in_port=1, priority 100, cookie 0x23100021
+ 0. ip,in_port=1, priority 100, cookie 0x22100021
     clone(set_field:0x1->reg0,resubmit(,10))
     set_field:0x1->reg0
     resubmit(,10)
-    10. ip,reg0=0x1, priority 100, cookie 0x23100023
+    10. ip,reg0=0x1, priority 100, cookie 0x22100023
             output:2
     resubmit(,20)
-20. ip,reg0=0, priority 100, cookie 0x23100025
+20. ip,reg0=0, priority 100, cookie 0x22100025
     output:3
 
 Final flow: unchanged
@@ -1875,29 +1889,29 @@ The stack is separate, explicit, last-in-first-out storage. It is not another al
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 --bundle add-flows br-reg - <<'EOF'
-cookie=0x23100031,table=0,priority=100,ip,in_port=1 actions=load:0x12->NXM_NX_REG0[],push:NXM_NX_REG0[],load:0x34->NXM_NX_REG0[],resubmit(,10),pop:NXM_NX_REG0[],resubmit(,20)
-cookie=0x23100032,table=0,priority=0 actions=drop
-cookie=0x23100033,table=10,priority=100,ip,reg0=0x34 actions=output:2
-cookie=0x23100034,table=10,priority=0 actions=drop
-cookie=0x23100035,table=20,priority=100,ip,reg0=0x12 actions=output:3
-cookie=0x23100036,table=20,priority=0 actions=drop
+cookie=0x22100031,table=0,priority=100,ip,in_port=1 actions=load:0x12->NXM_NX_REG0[],push:NXM_NX_REG0[],load:0x34->NXM_NX_REG0[],resubmit(,10),pop:NXM_NX_REG0[],resubmit(,20)
+cookie=0x22100032,table=0,priority=0 actions=drop
+cookie=0x22100033,table=10,priority=100,ip,reg0=0x34 actions=output:2
+cookie=0x22100034,table=10,priority=0 actions=drop
+cookie=0x22100035,table=20,priority=100,ip,reg0=0x12 actions=output:3
+cookie=0x22100036,table=20,priority=0 actions=drop
 EOF
 $ sudo ovs-appctl ofproto/trace br-reg "in_port=1,eth_src=00:00:00:00:00:0a,eth_dst=00:00:00:00:00:0b,icmp,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_ttl=64,icmp_type=8"
 Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-reg")
 ----------------
- 0. ip,in_port=1, priority 100, cookie 0x23100031
+ 0. ip,in_port=1, priority 100, cookie 0x22100031
     set_field:0x12->reg0
     push:NXM_NX_REG0[]
     set_field:0x34->reg0
     resubmit(,10)
-    10. ip,reg0=0x34, priority 100, cookie 0x23100033
+    10. ip,reg0=0x34, priority 100, cookie 0x22100033
             output:2
     pop:NXM_NX_REG0[]
      -> NXM_NX_REG0[] is now 0x12
     resubmit(,20)
-20. ip,reg0=0x12, priority 100, cookie 0x23100035
+20. ip,reg0=0x12, priority 100, cookie 0x22100035
     output:3
 
 Final flow: icmp,reg0=0x12,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
@@ -1905,7 +1919,7 @@ Megaflow: recirc_id=0,eth,ip,in_port=1,nw_frag=no
 Datapath actions: 3,4
 ```
 
-These four stages are why "same bridge" is not, by itself, a complete lifetime rule. Immediate resubmit preserves the working value, which is what every earlier experiment in this lab relied on. Action-set writes are delayed until the pipeline finishes. Group and clone restore the caller's metadata automatically around their own nested contents. Stack restoration happens only when policy explicitly pops the value it earlier pushed. Lab 24 adds one more mechanism to this list: a conntrack continuation, created by `ct(table=N)`, which freezes and later restores registers rather than clearing them the way a patch port does.
+These four stages are why "same bridge" is not, by itself, a complete lifetime rule. Immediate resubmit preserves the working value, which is what every earlier experiment in this lab relied on. Action-set writes are delayed until the pipeline finishes. Group and clone restore the caller's metadata automatically around their own nested contents. Stack restoration happens only when policy explicitly pops the value it earlier pushed. Lab 23 adds one more mechanism to this list: a conntrack continuation, created by `ct(table=N)`, which freezes and later restores registers rather than clearing them the way a patch port does.
 
 Evidence type: four complete `ofproto/trace` simulations. Seeing 1 in Stage A's table 10, a leaked value of 1 in either Stage B's or Stage C's table 20, a stack result other than the restored `0x12` in Stage D, or different final datapath actions in any stage, would disprove the corresponding prediction.
 
@@ -1915,16 +1929,16 @@ This unnumbered capstone assembles the producer and consumer pattern from `Docum
 
 Read the `learn` action clause by clause. `table=10` names the learned MAC table. `priority=200` fixes learned-rule precedence. `hard_timeout=5` removes an entry five seconds after it was last created or refreshed by the learn action, regardless of how many times it has been looked up in between. `NXM_OF_ETH_DST[]=NXM_OF_ETH_SRC[]` copies the current source MAC into the learned rule's destination-MAC match. `load:NXM_OF_IN_PORT[]->NXM_NX_REG0[0..15]` copies the current ingress port into that learned rule's action. The action does not write the current packet's register; it programs what a later destination lookup will write.
 
-`hard_timeout` is the deliberate choice here, not `idle_timeout`, and the reason is the Cisco CAM-table analogy above. A hardware CAM table refreshes an entry's age when its source keeps being heard from; it does not care whether the entry is ever used as a destination. `hard_timeout` reproduces that exact behavior: the OVS source confirms that `hard_timeout` expiration is computed from `rule->modified` (`ofproto/ofproto-dpif.c:4200-4209` at v2.17.9), and `rule->modified` is refreshed only when the `learn` action re-fires for an already-learned source, through `ofproto_flow_mod_learn_refresh()` at `ofproto/ofproto.c:5445-5520`. `idle_timeout`, by contrast, is computed from `rule->stats.used` (`ofproto/ofproto-dpif.c:4212-4222`), which advances whenever the rule is matched and credited with traffic through `rule_dpif_credit_stats()` at `ofproto/ofproto-dpif.c:4310-4324`, meaning purely destination lookups keep an `idle_timeout` entry alive even if the source MAC that created it is never heard from again. This is the upstream tutorial's own reasoning: `Documentation/tutorials/ovs-advanced.rst:557-561` at v2.17.9 recommends `hard_timeout` specifically "to enable a learned MAC to eventually expire if no new packets were seen from a given source within a reasonable interval." Using `idle_timeout` here would quietly swap source-driven aging for destination-driven aging, which is a different CAM-table story than the one this capstone is teaching.
+`hard_timeout` is the deliberate choice here, not `idle_timeout`, and the reason is the Cisco CAM-table analogy above. A hardware CAM table refreshes an entry's age when its source keeps being heard from; it does not care whether the entry is ever used as a destination. `hard_timeout` reproduces that exact behavior: the OVS source confirms that `hard_timeout` expiration is computed from `rule->modified` (`ofproto/ofproto-dpif.c:4200-4209` at v2.17.9), and `rule->modified` is refreshed only when the `learn` action re-fires for an already-learned source, through `ofproto_flow_mod_learn_refresh()` at `ofproto/ofproto.c:5445-5520`. `idle_timeout`, by contrast, is computed from `rule->stats.used` (`ofproto/ofproto-dpif.c:4212-4222`), which advances whenever the rule is matched and credited with traffic through the internal helper `rule_dpif_credit_stats__()` at `ofproto/ofproto-dpif.c:4310-4322`, meaning purely destination lookups keep an `idle_timeout` entry alive even if the source MAC that created it is never heard from again. This is the upstream tutorial's own reasoning: `Documentation/tutorials/ovs-advanced.rst:557-561` at v2.17.9 recommends `hard_timeout` specifically "to enable a learned MAC to eventually expire if no new packets were seen from a given source within a reasonable interval." Using `idle_timeout` here would quietly swap source-driven aging for destination-driven aging, which is a different CAM-table story than the one this capstone is teaching.
 
 Apply an OVSDB capacity contract to table 10 before learning. `flow_limit=4` bounds the table and `overflow_policy=refuse` rejects excess entries instead of evicting an arbitrary existing entry.
 
 ```bash
 $ FLOW_TABLE_UUID=$(sudo ovs-vsctl -- --id=@ft create Flow_Table flow_limit=4 overflow_policy=refuse -- set Bridge br-reg flow_tables:10=@ft)
 $ echo "${FLOW_TABLE_UUID}"
-d9dc2829-6bc5-4d9d-b922-429821442c9b
+8153f79b-1cac-40c1-b240-755dc9fdeaae
 $ sudo ovs-vsctl --columns=_uuid,flow_limit,overflow_policy list Flow_Table
-_uuid           : d9dc2829-6bc5-4d9d-b922-429821442c9b
+_uuid           : 8153f79b-1cac-40c1-b240-755dc9fdeaae
 flow_limit      : 4
 overflow_policy : refuse
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
@@ -1950,16 +1964,16 @@ $ sudo ip netns exec ns-b ip neigh replace 10.0.0.10 lladdr 00:00:00:00:00:0a de
 $ sudo ovs-appctl dpctl/del-flows
 $ sudo ip netns exec ns-a ping -c 1 -W 1 10.0.0.20
 PING 10.0.0.20 (10.0.0.20) 56(84) bytes of data.
-64 bytes from 10.0.0.20: icmp_seq=1 ttl=64 time=0.466 ms
+64 bytes from 10.0.0.20: icmp_seq=1 ttl=64 time=0.457 ms
 
 --- 10.0.0.20 ping statistics ---
 1 packets transmitted, 1 received, 0% packet loss, time 0ms
-rtt min/avg/max/mdev = 0.466/0.466/0.466/0.000 ms
+rtt min/avg/max/mdev = 0.457/0.457/0.457/0.000 ms
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg table=10
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=0.021s, table=10, n_packets=1, n_bytes=98, hard_timeout=5, idle_age=0, priority=200,dl_dst=00:00:00:00:00:0a actions=set_field:0x1/0xffff->reg0
- cookie=0x0, duration=0.021s, table=10, n_packets=0, n_bytes=0, hard_timeout=5, idle_age=0, priority=200,dl_dst=00:00:00:00:00:0b actions=set_field:0x2/0xffff->reg0
+ cookie=0x0, duration=0.318s, table=10, n_packets=1, n_bytes=98, hard_timeout=5, idle_age=0, priority=200,dl_dst=00:00:00:00:00:0a actions=set_field:0x1/0xffff->reg0
+ cookie=0x0, duration=0.318s, table=10, n_packets=0, n_bytes=0, hard_timeout=5, idle_age=0, priority=200,dl_dst=00:00:00:00:00:0b actions=set_field:0x2/0xffff->reg0
 ```
 
 The first request did not know destination B and flooded. The reply learned and used A's port. Once both sources had been observed, table 10 returned nonzero learned ports through `reg0`.
@@ -1976,26 +1990,148 @@ $ sudo ip netns exec ns-c ping -q -c 2 -W 1 10.0.0.10
 PING 10.0.0.10 (10.0.0.10) 56(84) bytes of data.
 
 --- 10.0.0.10 ping statistics ---
-2 packets transmitted, 1 received, 50% packet loss, time 1014ms
-rtt min/avg/max/mdev = 0.100/0.100/0.100/0.000 ms
+2 packets transmitted, 2 received, 0% packet loss, time 1031ms
+rtt min/avg/max/mdev = 0.063/0.349/0.635/0.286 ms
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg table=10 | grep 'dl_dst=00:00:00:00:00:0b'
- cookie=0x0, duration=3.079s, table=10, n_packets=2, n_bytes=196, hard_timeout=5, idle_age=1, priority=200,dl_dst=00:00:00:00:00:0b actions=set_field:0x3/0xffff->reg0
+ cookie=0x0, duration=1.106s, table=10, n_packets=0, n_bytes=0, hard_timeout=5, idle_age=1, priority=200,dl_dst=00:00:00:00:00:0b actions=set_field:0x3/0xffff->reg0
 $ sudo ip netns exec ns-c ip link set p-c down
 $ sudo ip netns exec ns-c ip link set p-c address 00:00:00:00:00:0c
 $ sudo ip netns exec ns-c ip link set p-c up
 ```
 
-The live result is consistent with the first echo request racing the learned-rule replacement, so its reply still followed the old port-2 entry, while the second request followed the replacement. That causal explanation is an inference from the one-of-two ping result and the final rule, not a direct timing measurement. The same learned match now loads port 3, proving movement updates the returned value. Finally, stop refreshing the learned entries from their source MACs and wait longer than their five-second hard timeout.
+Both echo requests succeeded this run, meaning the very first one already followed the replacement, learned-port-3 entry. The document's earlier draft captured a run where the first reply still raced the old port-2 entry and lost one packet; both outcomes are valid, because the learned-rule replacement and the in-flight first packet's reply are not ordered by anything this experiment controls. What the two runs agree on, and what the experiment actually verifies, is the final rule itself: `dl_dst=00:00:00:00:00:0b` now loads port 3, not the port 2 it loaded before namespace C's MAC address changed. That final rule state, not the transient packet-loss count, is the evidence that movement updates the returned value. Do not treat either loss percentage as something you should expect to reproduce; treat only the replaced rule as the invariant. Finally, stop refreshing the learned entries from their source MACs and wait longer than their five-second hard timeout.
 
 ```bash
 $ sleep 6
+$ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg table=10
+OFPST_FLOW reply (OF1.5) (xid=0x6):
+```
+
+The table is empty. The learned entries expired on schedule, exactly five seconds after the rule that created each one, regardless of how many times a destination lookup had matched it in between.
+
+### Proving the capacity refusal, not just configuring it
+
+The `flow_limit=4` contract above bounded table 10 for the entire capstone, but nothing yet has actually filled all four slots and attempted a fifth. Configuring a limit and never testing it against a real refusal leaves the capacity claim unverified; the following sequence closes that gap.
+
+Clear the learned table and reinstall a simpler learning rule, one that always resubmits to a dead-end table rather than to the flooding table 20 policy above, so this sequence isolates the learned-table mechanism from the rest of the capstone's forwarding policy. Use `hard_timeout=30` here, long enough that none of the four entries below can expire while you are still filling the other three.
+
+```bash
+$ sudo ovs-ofctl -O OpenFlow15 del-flows br-reg
+$ sudo ovs-vsctl clear Bridge br-reg flow_tables
+$ FLOW_TABLE_UUID=$(sudo ovs-vsctl -- --id=@ft create Flow_Table flow_limit=4 overflow_policy=refuse -- set Bridge br-reg flow_tables:10=@ft)
+$ echo "${FLOW_TABLE_UUID}"
+cd7f4cb1-f8f2-405b-b13c-90e72c2c10c0
+$ sudo ovs-vsctl --columns=_uuid,flow_limit,overflow_policy list Flow_Table
+_uuid           : cd7f4cb1-f8f2-405b-b13c-90e72c2c10c0
+flow_limit      : 4
+overflow_policy : refuse
+$ sudo ovs-ofctl -O OpenFlow15 add-flow br-reg 'table=0,priority=100 actions=learn(table=10,priority=200,hard_timeout=30,NXM_OF_ETH_DST[]=NXM_OF_ETH_SRC[],load:NXM_OF_IN_PORT[]->NXM_NX_REG0[0..15]),resubmit(,99)'
+```
+
+An ordinary `ofproto/trace`, with no `-generate` flag, only simulates. It does not mutate the learned table, so it cannot be used to fill it:
+
+```bash
+$ sudo ovs-appctl ofproto/trace br-reg 'in_port=1,dl_src=02:00:00:00:00:01'
+Flow: in_port=1,vlan_tci=0x0000,dl_src=02:00:00:00:00:01,dl_dst=00:00:00:00:00:00,dl_type=0x0000
+
+bridge("br-reg")
+----------------
+ 0. priority 100
+    learn(table=10,hard_timeout=30,priority=200,NXM_OF_ETH_DST[]=NXM_OF_ETH_SRC[],load:NXM_OF_IN_PORT[]->NXM_NX_REG0[0..15])
+     >> suppressing side effects, so learn action ignored
+    resubmit(,99)
+99. No match.
+    drop
+
+Final flow: unchanged
+Megaflow: recirc_id=0,eth,in_port=1,dl_src=02:00:00:00:00:01,dl_type=0x0000
+Datapath actions: drop
+$ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg table=10
+OFPST_FLOW reply (OF1.5) (xid=0x6):
+```
+
+Table 10 is still empty. `-generate` is the deliberate mutation boundary: it tells `ofproto/trace` to actually execute side-effecting actions, including `learn`, rather than only reporting what they would do. Use it to fill the first entry, then the second and third:
+
+```bash
+$ sudo ovs-appctl ofproto/trace br-reg 'in_port=1,dl_src=02:00:00:00:00:01' -generate
+Flow: in_port=1,vlan_tci=0x0000,dl_src=02:00:00:00:00:01,dl_dst=00:00:00:00:00:00,dl_type=0x0000
+
+bridge("br-reg")
+----------------
+ 0. priority 100
+    learn(table=10,hard_timeout=30,priority=200,NXM_OF_ETH_DST[]=NXM_OF_ETH_SRC[],load:NXM_OF_IN_PORT[]->NXM_NX_REG0[0..15])
+     -> table=10 dl_dst=02:00:00:00:00:01 priority=200 hard=30 actions=load:0x1->NXM_NX_REG0[0..15]
+    resubmit(,99)
+99. No match.
+    drop
+
+Final flow: unchanged
+Megaflow: recirc_id=0,eth,in_port=1,dl_src=02:00:00:00:00:01,dl_type=0x0000
+Datapath actions: drop
+$ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg table=10
+OFPST_FLOW reply (OF1.5) (xid=0x6):
+ cookie=0x0, duration=0.014s, table=10, n_packets=0, n_bytes=0, hard_timeout=30, idle_age=0, priority=200,dl_dst=02:00:00:00:00:01 actions=set_field:0x1/0xffff->reg0
+$ sudo ovs-appctl ofproto/trace br-reg 'in_port=1,dl_src=02:00:00:00:00:02' -generate
+$ sudo ovs-appctl ofproto/trace br-reg 'in_port=1,dl_src=02:00:00:00:00:03' -generate
+$ sudo ovs-appctl ofproto/trace br-reg 'in_port=1,dl_src=02:00:00:00:00:04' -generate
+$ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg table=10
+OFPST_FLOW reply (OF1.5) (xid=0x6):
+ cookie=0x0, duration=1.739s, table=10, n_packets=0, n_bytes=0, hard_timeout=30, idle_age=1, priority=200,dl_dst=02:00:00:00:00:01 actions=set_field:0x1/0xffff->reg0
+ cookie=0x0, duration=0.029s, table=10, n_packets=0, n_bytes=0, hard_timeout=30, idle_age=0, priority=200,dl_dst=02:00:00:00:00:02 actions=set_field:0x1/0xffff->reg0
+ cookie=0x0, duration=0.021s, table=10, n_packets=0, n_bytes=0, hard_timeout=30, idle_age=0, priority=200,dl_dst=02:00:00:00:00:03 actions=set_field:0x1/0xffff->reg0
+ cookie=0x0, duration=0.014s, table=10, n_packets=0, n_bytes=0, hard_timeout=30, idle_age=0, priority=200,dl_dst=02:00:00:00:00:04 actions=set_field:0x1/0xffff->reg0
+```
+
+Four distinct source MACs, four learned entries, and `flow_limit=4` is now exactly saturated. Predict what a fifth distinct source produces before running it: either a silent eviction of one of the four to make room, or an explicit refusal that leaves the table unchanged. `overflow_policy=refuse` names which of those two this contract chose.
+
+```bash
+$ set +e
+$ sudo ovs-appctl ofproto/trace br-reg 'in_port=1,dl_src=02:00:00:00:00:05' -generate
+Flow: in_port=1,vlan_tci=0x0000,dl_src=02:00:00:00:00:05,dl_dst=00:00:00:00:00:00,dl_type=0x0000
+
+bridge("br-reg")
+----------------
+ 0. priority 100
+    learn(table=10,hard_timeout=30,priority=200,NXM_OF_ETH_DST[]=NXM_OF_ETH_SRC[],load:NXM_OF_IN_PORT[]->NXM_NX_REG0[0..15])
+     -> table=10 dl_dst=02:00:00:00:00:05 priority=200 hard=30 actions=load:0x1->NXM_NX_REG0[0..15]
+     >>>> LEARN action execution failed (OFPFMFC_TABLE_FULL). <<<<
+    resubmit(,99)
+99. No match.
+    drop
+
+Final flow: unchanged
+Megaflow: recirc_id=0,eth,in_port=1,dl_src=02:00:00:00:00:05,dl_type=0x0000
+Datapath actions: drop
+$ printf 'fifth_trace_status=%s\n' "$?"
+fifth_trace_status=0
+$ set -e
+$ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg table=10
+OFPST_FLOW reply (OF1.5) (xid=0x6):
+ cookie=0x0, duration=8.698s, table=10, n_packets=0, n_bytes=0, hard_timeout=30, idle_age=8, priority=200,dl_dst=02:00:00:00:00:01 actions=set_field:0x1/0xffff->reg0
+ cookie=0x0, duration=6.988s, table=10, n_packets=0, n_bytes=0, hard_timeout=30, idle_age=6, priority=200,dl_dst=02:00:00:00:00:02 actions=set_field:0x1/0xffff->reg0
+ cookie=0x0, duration=6.980s, table=10, n_packets=0, n_bytes=0, hard_timeout=30, idle_age=6, priority=200,dl_dst=02:00:00:00:00:03 actions=set_field:0x1/0xffff->reg0
+ cookie=0x0, duration=6.973s, table=10, n_packets=0, n_bytes=0, hard_timeout=30, idle_age=6, priority=200,dl_dst=02:00:00:00:00:04 actions=set_field:0x1/0xffff->reg0
+$ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg table=10 | grep -c 'priority=200'
+4
+```
+
+Read this result carefully, because the zero exit status is not the interesting part and reading only it would produce the wrong conclusion. `printf 'fifth_trace_status=%s\n' "$?"` reports `0`, the exit status of the `ofproto/trace` command itself, which succeeded at running a trace; a trace command completing is not the same claim as the learned action inside it succeeding. The actual refusal oracle is the action-level line `>>>> LEARN action execution failed (OFPFMFC_TABLE_FULL). <<<<`, printed by the trace as it walked the `learn` action, combined with the independent `grep -c` count confirming the installed rule count is still exactly four after the attempt. Trusting the zero process status alone, without reading the embedded action failure, would have wrongly concluded the fifth insertion succeeded.
+
+This closes the gap the capstone opened above: capacity is not just configured, it is exercised, refused in the expected way, and independently verified to have left the table at its bounded size.
+
+Remove the capacity row before continuing to any later experiment:
+
+```bash
+$ sleep 25
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-reg table=10
 OFPST_FLOW reply (OF1.5) (xid=0x6):
 $ sudo ovs-vsctl clear Bridge br-reg flow_tables
 $ sudo ovs-vsctl --columns=_uuid,flow_limit,overflow_policy list Flow_Table
 ```
 
-Evidence type: live packets, synchronized learned-rule counters, a MAC-movement rule replacement, hard-timeout expiration, and an OVSDB capacity row that is removed after use. The zero sentinel and flood behavior are part of the contract, not accidental default behavior.
+The 30-second `hard_timeout` on all four entries has now elapsed, table 10 is independently confirmed empty again, and `list Flow_Table` returns nothing, showing the capacity row itself was removed along with the rest of this bridge's flow table configuration.
+
+Evidence type: live packets, synchronized learned-rule counters, a MAC-movement rule replacement, hard-timeout expiration, an ordinary trace that proves no side effects without `-generate`, four generated insertions that saturate a configured capacity contract, an action-level capacity refusal on the fifth attempt corroborated by an unchanged installed count, and an OVSDB capacity row that is removed after use. The zero sentinel, flood behavior, and refuse-not-evict overflow policy are part of the contract, not accidental default behavior.
 
 ## Corrected lifetime reference
 
@@ -2012,9 +2148,9 @@ A single "crosses to another bridge" column would be too blunt, because the boun
 | `tun_id` | local tunnel metadata | saved where the continuation preserves tunnel state | cleared at patch entry | low 24 bits become VNI for Geneve or VXLAN when tunnel output encodes it | VNI is distinct from option TLVs |
 | Current packet headers | preserved unless rewritten | current inner bytes continue | passed through patch processing | inner frame becomes tunnel payload | same |
 
-Evidence map for every row: numbered-register patch behavior is proved locally by Experiment 8, and immediate resubmit, action-set, group, clone, and stack behavior is proved locally by Experiments 1 and 10. The register, alias, metadata, ingress, and tunnel-field contracts are exact-tag source evidence at `include/openvswitch/meta-flow.h:685-732`, `include/openvswitch/meta-flow.h:985-1056`, and `ofproto/ofproto-dpif-rid.h:105-141`. Conntrack continuation restoration and every two-chassis Geneve claim are explicitly deferred to Lab 24, Experiments 4 through 6, which provide the live recirculation, raw wire, decoded-key, and reconstructed receiver-state evidence. Packet-header and tunnel-encoding claims are likewise deferred to those Lab 24 captures rather than presented here as locally replayed facts.
+Evidence map for every row: numbered-register patch behavior is proved locally by Experiment 8, and immediate resubmit, action-set, group, clone, and stack behavior is proved locally by Experiments 1 and 10. The register, alias, metadata, ingress, and tunnel-field contracts are exact-tag source evidence at `include/openvswitch/meta-flow.h:685-732`, `include/openvswitch/meta-flow.h:985-1056`, and `ofproto/ofproto-dpif-rid.h:105-141`. Conntrack continuation restoration and every two-chassis Geneve claim are explicitly deferred to Lab 23, Experiments 4 through 6, which provide the live recirculation, raw wire, decoded-key, and reconstructed receiver-state evidence. Packet-header and tunnel-encoding claims are likewise deferred to those Lab 23 captures rather than presented here as locally replayed facts.
 
-`ct_mark` and `ct_label` stored on a conntrack entry can outlive one packet, but the current packet's own copies do not ride through a patch port; a later applicable lookup can repopulate them from the same host's conntrack table. A remote chassis normally has entirely separate conntrack state and will recover nothing from it. Lab 24's two chassis, in separate zones 1001 and 2001, demonstrate exactly this.
+`ct_mark` and `ct_label` stored on a conntrack entry can outlive one packet, but the current packet's own copies do not ride through a patch port; a later applicable lookup can repopulate them from the same host's conntrack table. A remote chassis normally has entirely separate conntrack state and will recover nothing from it. Lab 23's two chassis, in separate zones 1001 and 2001, demonstrate exactly this.
 
 `tun_id` is local tunnel metadata, not a universal synonym for VNI. It maps to the 24-bit VNI when Geneve or VXLAN output encodes it, and other tunnel types carry other identifiers; whether it reaches the wire at all depends on a tunnel action actually encoding it. The field is described at `lib/meta-flow.xml:1449-1480`.
 
@@ -2085,4 +2221,4 @@ This matches the baseline exactly: no namespaces, no bridges, no datapath interf
 
 6. `xreg` and `xxreg` are not separate storage; they are wider views over the same backing bytes as the numbered registers. Writing `xreg0` changes `reg0` and `reg1` together, and writing `xxreg0` changes `reg0` through `reg3` together, without ever naming those numbered registers in the action. A bit-allocation table that lists only `reg0`, `reg1`, and so on can therefore be silently violated by a stage that writes `xreg0` or `xxreg0`, corrupting an allocation that looked, on paper, like it had no conflicts. Experiment 7 demonstrated this collision directly.
 
-The central result of this lab: a fresh ordinary ingress starts with zeroed numbered registers; immediate actions and ordinary resubmit carry working values through one pipeline; write_actions defers a write, group and clone isolate a nested write, and an explicit stack restores a value only on request; a patch port enters a fresh peer pipeline with registers cleared; and no numbered register value is automatically serialized into a forwarded data-plane frame. Lab 24 keeps every one of these facts and adds two more boundaries: a conntrack continuation that freezes and restores registers instead of clearing them, and a Geneve tunnel between two physical machines, where the question becomes what you must do instead when a value genuinely has to reach the far side.
+The central result of this lab: a fresh ordinary ingress starts with zeroed numbered registers; immediate actions and ordinary resubmit carry working values through one pipeline; write_actions defers a write, group and clone isolate a nested write, and an explicit stack restores a value only on request; a patch port enters a fresh peer pipeline with registers cleared; and no numbered register value is automatically serialized into a forwarded data-plane frame. Lab 23 keeps every one of these facts and adds two more boundaries: a conntrack continuation that freezes and restores registers instead of clearing them, and a Geneve tunnel between two physical machines, where the question becomes what you must do instead when a value genuinely has to reach the far side.

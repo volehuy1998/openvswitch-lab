@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Per-host instructor helper for Lab 24. Students type the commands in LAB.md
+# Per-host instructor helper for Lab 23. Students type the commands in LAB.md
 # instead of invoking this file.
 
 set -euo pipefail
@@ -56,7 +56,7 @@ case "${ENS36_IP}" in
         readonly REMOTE_UNDERLAY=10.99.99.250 CT_ZONE=2001 MGMT_IP=192.168.1.249
         ;;
     *)
-        echo "ens36 has IPv4 address '${ENS36_IP}', not a Lab 24 underlay address." >&2
+        echo "ens36 has IPv4 address '${ENS36_IP}', not a Lab 23 underlay address." >&2
         exit 1
         ;;
 esac
@@ -78,7 +78,7 @@ delete_link_if_present() {
 
     if link_exists "${name}" && ! run_root ip link del "${name}" 2>/dev/null; then
         if link_exists "${name}"; then
-            echo "Could not remove Lab 24 interface ${name}." >&2
+            echo "Could not remove Lab 23 interface ${name}." >&2
             return 1
         fi
     fi
@@ -118,7 +118,7 @@ assert_no_collisions() {
         fi
     done
     if (( collision != 0 )); then
-        echo "No objects were changed. Resolve only the named Lab 24 collisions and retry." >&2
+        echo "No objects were changed. Resolve only the named Lab 23 collisions and retry." >&2
         exit 1
     fi
 }
@@ -128,7 +128,7 @@ assert_no_temp_collisions() {
 
     for name in "${STATE_FILE}" "${KEYS_FILE}" "${RAW_LOG_A}" "${RAW_LOG_B}" "${LOG_MARK_FILE}" "${LOG_INODE_FILE}"; do
         if [[ -e ${name} ]]; then
-            echo "Collision: Lab 24 temporary path ${name} already exists." >&2
+            echo "Collision: Lab 23 temporary path ${name} already exists." >&2
             collision=1
         fi
     done
@@ -295,7 +295,7 @@ preflight() {
     ip -o link show dev ens36
     underlay_mtu=$(ip -o link show dev ens36 | awk '{for (i=1; i<=NF; i++) if ($i == "mtu") {print $(i+1); exit}}')
     [[ ${underlay_mtu} == 1500 ]] || {
-        echo "ens36 MTU is ${underlay_mtu}, expected the validated Lab 24 value 1500." >&2
+        echo "ens36 MTU is ${underlay_mtu}, expected the validated Lab 23 value 1500." >&2
         return 1
     }
     echo "UDP 6081 firewall rules, if explicitly present"
@@ -319,7 +319,7 @@ preflight() {
     }
     echo "ovs-vswitchd file log: ${selected_log}"
     run_root test -r "${selected_log}"
-    echo "No Lab 24 collisions found; underlay and log preflight passed."
+    echo "No Lab 23 collisions found; underlay and log preflight passed."
 }
 
 remove_topology() {
@@ -419,7 +419,7 @@ verify_clean() {
 
 up() {
     assert_no_collisions
-    trap 'echo "Setup failed; removing only Lab 24 objects created after the collision check." >&2; remove_topology' ERR
+    trap 'echo "Setup failed; removing only Lab 23 objects created after the collision check." >&2; remove_topology' ERR
 
     run_root ovs-vsctl add-br "${BR}" -- set Bridge "${BR}" \
         fail_mode=secure protocols="${OPENFLOW}"

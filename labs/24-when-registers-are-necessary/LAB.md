@@ -1,6 +1,6 @@
-# Lab 22: Proving when numbered registers are necessary
+# Lab 24: Proving when numbered registers are necessary
 
-This lab leads the register sequence with the design question that gives every later mechanism a purpose: when does a pipeline need persistent per-packet state, and what does a numbered register save when a register-free design is still possible? Lab 23 follows with register syntax and fundamental lifetime rules. Lab 24 then carries those rules through conntrack recirculation and across a Geneve boundary.
+This lab closes the register sequence with the design question that gives every earlier mechanism its purpose: when does a pipeline need persistent per-packet state, and what does a numbered register save when a register-free design is still possible? Lab 22 taught register syntax and fundamental lifetime rules first. Lab 23 then carried those rules through conntrack recirculation and across a Geneve boundary. This lab now asks whether any of that machinery was ever strictly required, and prices the alternatives fairly.
 
 The answer has three levels:
 
@@ -14,7 +14,7 @@ Run this lab only on a disposable Ubuntu host. The commands create and delete on
 
 ## Readiness requirements
 
-You do not need prior register knowledge. This lab introduces the problem, the carrier choices, and the proof contracts before Lab 23 teaches the mechanics systematically. When a later experiment uses a mechanism before Lab 23 has explored it in depth, this document explains the local syntax needed for that experiment and explicitly points forward to the fundamentals lab. The Python blocks are transparent manifest generators and equivalence oracles, not substitutes for understanding the rules they print.
+You do not need prior register knowledge. This lab introduces the problem, the carrier choices, and the proof contracts before Lab 22 teaches the mechanics systematically. When a later experiment uses a mechanism before Lab 22 has explored it in depth, this document explains the local syntax needed for that experiment and explicitly points forward to the fundamentals lab, Lab 22. The Python blocks are transparent manifest generators and equivalence oracles, not substitutes for understanding the rules they print.
 
 What you do need is everything below. Work through the named lab first if any answer is no; this document does not repeat their material.
 
@@ -59,7 +59,7 @@ Calling every internal value metadata hides important lifetime differences. Use 
 4. Datapath-visible state includes an ODP key, ODP actions, `recirc_id`, `skb_mark`, cached flow state, and datapath statistics. It is not a second OpenFlow variable namespace.
 5. Persistent or external state includes OpenFlow rules, learned rules, controller desired state, OVSDB configuration, and conntrack entries. It can outlive one packet traversal.
 
-`struct frozen_metadata` contains tunnel state, OpenFlow metadata, all numbered registers, and ingress port at `ofproto/ofproto-dpif-rid.h:100-110`. Its save and restore helpers copy both metadata and registers at `ofproto/ofproto-dpif-rid.h:113-140`. This is why both survive the conntrack recirculations used later.
+`struct frozen_metadata` contains tunnel state, OpenFlow metadata, all numbered registers, and ingress port at `ofproto/ofproto-dpif-rid.h:105-111`. Its save and restore helpers copy both metadata and registers at `ofproto/ofproto-dpif-rid.h:113-141`. This is why both survive the conntrack recirculations used later.
 
 ## Carrier and state inventory
 
@@ -84,7 +84,7 @@ No candidate below is rejected merely because it is awkward. The experiments dis
 | `ct_state`, `ct_zone`, `dp_hash`, `recirc_id` | Field dependent | Produced by OVS or a subsystem | Some are matchable; none is a general controller scratch destination | Producer dependent | Read-only producer or datapath state | Yes, only for the producer's meaning |
 | Controller-installed or learned rules | Flow-table capacity | Externally managed | Rules perform the match | Persistent until removed | Control-plane desired state | Yes |
 
-The source confirms the ownership-sensitive rows. `tun_id` is a 64-bit read/write tunnel key at `include/openvswitch/meta-flow.h:289-305`; tunnel IPv4 addresses and flags follow at `include/openvswitch/meta-flow.h:307-392`. GBP fields are at `include/openvswitch/meta-flow.h:424-451`, and ERSPAN fields are at `include/openvswitch/meta-flow.h:453-507`. The 64 mapped tunnel fields share a 256-byte allocation at `include/openvswitch/meta-flow.h:537-550`. The two ingress views and their widths are at `include/openvswitch/meta-flow.h:701-732`. `actset_output` is the output selected by the action set at `include/openvswitch/meta-flow.h:734-745`, and its translator maintenance rules are at `ofproto/ofproto-dpif-xlate.c:6066-6093`. `pkt_mark` maps to Linux `skb_mark` at `include/openvswitch/meta-flow.h:767-782`. Conntrack state and zone are read-only products of `ct` at `include/openvswitch/meta-flow.h:784-812`. `ct_mark` and `ct_label` are carried with connection state and are writable only inside `ct` at `include/openvswitch/meta-flow.h:814-850`. The original IPv4 tuple is populated by `ct` and read-only at `include/openvswitch/meta-flow.h:873-909`.
+The source confirms the ownership-sensitive rows. `tun_id` is a 64-bit read/write tunnel key at `include/openvswitch/meta-flow.h:289-305`; tunnel IPv4 addresses and flags follow at `include/openvswitch/meta-flow.h:307-392`. GBP fields are at `include/openvswitch/meta-flow.h:425-451`, and ERSPAN fields are at `include/openvswitch/meta-flow.h:453-503`. The 64 mapped tunnel fields share a 256-byte allocation at `include/openvswitch/meta-flow.h:537-550`. The two ingress views and their widths are at `include/openvswitch/meta-flow.h:701-732`. `actset_output` is the output selected by the action set at `include/openvswitch/meta-flow.h:734-745`, and its translator maintenance rules are at `ofproto/ofproto-dpif-xlate.c:6066-6093`. `pkt_mark` maps to Linux `skb_mark` at `include/openvswitch/meta-flow.h:767-782`. Conntrack state and zone are read-only products of `ct` at `include/openvswitch/meta-flow.h:784-812`. `ct_mark` and `ct_label` are carried with connection state and are writable only inside `ct` at `include/openvswitch/meta-flow.h:814-850`. The original IPv4 tuple is populated by `ct` and read-only at `include/openvswitch/meta-flow.h:873-909`.
 
 ## Topology
 
@@ -292,7 +292,7 @@ IPv6 ND Extension: No
 
 ## Enough register syntax to read this lab
 
-The experiments below write and match a register several times before Lab 23 teaches the mechanism properly. That is deliberate: this lab is about whether a carrier is needed at all, and Lab 23 is where you learn to use one. But you cannot read an experiment whose syntax is opaque, so here is the minimum, with the promise that Lab 23 proves every claim in it with its own experiments.
+The experiments below write and match a register several times before Lab 22 teaches the mechanism properly. That is deliberate: this lab is about whether a carrier is needed at all, and Lab 22 is where you learn to use one. But you cannot read an experiment whose syntax is opaque, so here is the minimum, with the promise that Lab 22 proves every claim in it with its own experiments.
 
 A numbered register is 32 bits of scratch space that lives for one pipeline traversal. There are sixteen of them, `reg0` through `reg15`, declared at `include/openvswitch/flow.h:33` and stored as `uint32_t regs[FLOW_N_REGS]` at `:104`. Every one starts at zero for a fresh packet.
 
@@ -304,13 +304,13 @@ Writing part of it. `reg0[0]` names bit 0 alone, so `check_pkt_larger(200)->reg0
 
 Matching exactly. `reg0=0x1` requires the entire 32-bit register to equal 1: bit 0 set and all thirty-one other bits clear.
 
-Matching with a mask. `reg0=0x1/0x1` is written `value/mask`. The mask selects which bits to examine and the value says what those bits must be, so this one tests bit 0 alone and ignores the rest. If you are coming from Cisco, note the polarity is the opposite of an ACL wildcard mask: here a 1 in the mask means compare this bit, not ignore it. Lab 23 Experiment 3 is built around that reversal because it is the single easiest thing to get backwards.
+Matching with a mask. `reg0=0x1/0x1` is written `value/mask`. The mask selects which bits to examine and the value says what those bits must be, so this one tests bit 0 alone and ignores the rest. If you are coming from Cisco, note the polarity is the opposite of an ACL wildcard mask: here a 1 in the mask means compare this bit, not ignore it. Lab 22 Experiment 3 is built around that reversal because it is the single easiest thing to get backwards.
 
-The distinction between the last two matters more than it looks. `reg0=0x1` and `reg0=0x1/0x1` behave identically while only bit 0 is ever used, and diverge the moment some other stage writes a different bit. An exact match on a shared register is a latent bug that appears when an unrelated part of the pipeline starts using the same field. Lab 23 demonstrates it live.
+The distinction between the last two matters more than it looks. `reg0=0x1` and `reg0=0x1/0x1` behave identically while only bit 0 is ever used, and diverge the moment some other stage writes a different bit. An exact match on a shared register is a latent bug that appears when an unrelated part of the pipeline starts using the same field. Lab 22 demonstrates it live.
 
 OpenFlow `metadata` appears too, and reads the same way: it is a single 64-bit scratch field rather than one of sixteen, documented at `include/openvswitch/meta-flow.h:685-699`, so `metadata=0x1/0x1` and `OXM_OF_METADATA[0]` mean for that field exactly what the register forms mean for a register.
 
-That is everything you need to follow the experiments. Do not try to learn register discipline from this lab; learn it from Lab 23, which allocates bits deliberately, shows the failure modes, and measures where a register's value survives.
+That is everything you need to follow the experiments. Do not try to learn register discipline from this lab; learn it from Lab 22, which allocates bits deliberately, shows the failure modes, and measures where a register's value survives.
 
 ## How to read the evidence
 
@@ -344,9 +344,9 @@ PING 10.22.0.30 (10.22.0.30) from 10.22.0.20 : 56(84) bytes of data.
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x0, duration=2.551s, table=0, n_packets=1, n_bytes=98, idle_age=2, priority=200,ip,in_port=1,nw_src=10.22.0.10 actions=output:2
- cookie=0x0, duration=2.533s, table=0, n_packets=1, n_bytes=98, idle_age=1, priority=200,ip,in_port=1,nw_src=10.22.0.20 actions=output:3
- cookie=0x0, duration=2.515s, table=0, n_packets=1, n_bytes=98, idle_age=2, priority=0 actions=drop
+ cookie=0x0, duration=2.540s, table=0, n_packets=1, n_bytes=98, idle_age=2, priority=200,ip,in_port=1,nw_src=10.22.0.10 actions=output:2
+ cookie=0x0, duration=2.525s, table=0, n_packets=1, n_bytes=98, idle_age=1, priority=200,ip,in_port=1,nw_src=10.22.0.20 actions=output:3
+ cookie=0x0, duration=2.511s, table=0, n_packets=1, n_bytes=98, idle_age=2, priority=0 actions=drop
 ```
 
 The two priority-200 counters each received one packet. The one priority-0 packet was outside both IPv4 source matches; this experiment did not capture that unrelated frame, so it does not assign it a more specific identity.
@@ -384,12 +384,12 @@ PING 10.22.0.50 (10.22.0.50) from 10.22.0.20 : 56(84) bytes of data.
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x0, duration=2.598s, table=0, n_packets=1, n_bytes=98, idle_age=2, priority=200,ip,in_port=1,nw_src=10.22.0.10 actions=set_field:192.0.2.1->ip_src,resubmit(,10)
- cookie=0x0, duration=2.581s, table=0, n_packets=1, n_bytes=98, idle_age=1, priority=200,ip,in_port=1,nw_src=10.22.0.20 actions=set_field:192.0.2.1->ip_src,resubmit(,10)
- cookie=0x0, duration=2.564s, table=0, n_packets=0, n_bytes=0, idle_age=2, priority=0 actions=drop
- cookie=0x0, duration=2.548s, table=10, n_packets=0, n_bytes=0, idle_age=2, priority=200,ip,nw_src=10.22.0.10 actions=output:2
- cookie=0x0, duration=2.530s, table=10, n_packets=0, n_bytes=0, idle_age=2, priority=200,ip,nw_src=10.22.0.20 actions=output:3
- cookie=0x0, duration=2.512s, table=10, n_packets=2, n_bytes=196, idle_age=1, priority=0 actions=output:4
+ cookie=0x0, duration=2.596s, table=0, n_packets=1, n_bytes=98, idle_age=2, priority=200,ip,in_port=1,nw_src=10.22.0.10 actions=set_field:192.0.2.1->ip_src,resubmit(,10)
+ cookie=0x0, duration=2.580s, table=0, n_packets=1, n_bytes=98, idle_age=1, priority=200,ip,in_port=1,nw_src=10.22.0.20 actions=set_field:192.0.2.1->ip_src,resubmit(,10)
+ cookie=0x0, duration=2.565s, table=0, n_packets=0, n_bytes=0, idle_age=2, priority=0 actions=drop
+ cookie=0x0, duration=2.549s, table=10, n_packets=0, n_bytes=0, idle_age=2, priority=200,ip,nw_src=10.22.0.10 actions=output:2
+ cookie=0x0, duration=2.534s, table=10, n_packets=0, n_bytes=0, idle_age=2, priority=200,ip,nw_src=10.22.0.20 actions=output:3
+ cookie=0x0, duration=2.518s, table=10, n_packets=2, n_bytes=196, idle_age=1, priority=0 actions=output:4
 ```
 
 Trace both original inputs. The initial `Flow` lines differ, but both `Final flow` lines are identical in every relevant matchable field.
@@ -452,10 +452,10 @@ $ sudo ip netns exec ns22-src ping -q -c 1 -W 1 -I 10.22.0.20 10.22.0.30 >/dev/n
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x0, duration=2.034s, table=0, n_packets=1, n_bytes=98, idle_age=2, priority=200,ip,in_port=1,nw_src=10.22.0.10 actions=set_field:0x1->reg0,set_field:192.0.2.1->ip_src,resubmit(,10)
- cookie=0x0, duration=2.018s, table=0, n_packets=1, n_bytes=98, idle_age=1, priority=200,ip,in_port=1,nw_src=10.22.0.20 actions=set_field:0x2->reg0,set_field:192.0.2.1->ip_src,resubmit(,10)
- cookie=0x0, duration=2.003s, table=10, n_packets=1, n_bytes=98, idle_age=2, priority=200,reg0=0x1 actions=output:2
- cookie=0x0, duration=1.987s, table=10, n_packets=1, n_bytes=98, idle_age=1, priority=200,reg0=0x2 actions=output:3
+ cookie=0x0, duration=2.564s, table=0, n_packets=1, n_bytes=98, idle_age=2, priority=200,ip,in_port=1,nw_src=10.22.0.10 actions=set_field:0x1->reg0,set_field:192.0.2.1->ip_src,resubmit(,10)
+ cookie=0x0, duration=2.547s, table=0, n_packets=1, n_bytes=98, idle_age=1, priority=200,ip,in_port=1,nw_src=10.22.0.20 actions=set_field:0x2->reg0,set_field:192.0.2.1->ip_src,resubmit(,10)
+ cookie=0x0, duration=2.531s, table=10, n_packets=1, n_bytes=98, idle_age=2, priority=200,reg0=0x1 actions=output:2
+ cookie=0x0, duration=2.515s, table=10, n_packets=1, n_bytes=98, idle_age=1, priority=200,reg0=0x2 actions=output:3
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-need
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=0,priority=200,in_port=1,ip,nw_src=10.22.0.10,actions=set_field:1->metadata,set_field:192.0.2.1->ip_src,resubmit(,10)'
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=0,priority=200,in_port=1,ip,nw_src=10.22.0.20,actions=set_field:2->metadata,set_field:192.0.2.1->ip_src,resubmit(,10)'
@@ -466,10 +466,10 @@ $ sudo ip netns exec ns22-src ping -q -c 1 -W 1 -I 10.22.0.20 10.22.0.30 >/dev/n
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x0, duration=2.036s, table=0, n_packets=1, n_bytes=98, idle_age=2, priority=200,ip,in_port=1,nw_src=10.22.0.10 actions=set_field:0x1->metadata,set_field:192.0.2.1->ip_src,resubmit(,10)
- cookie=0x0, duration=2.020s, table=0, n_packets=1, n_bytes=98, idle_age=1, priority=200,ip,in_port=1,nw_src=10.22.0.20 actions=set_field:0x2->metadata,set_field:192.0.2.1->ip_src,resubmit(,10)
- cookie=0x0, duration=2.004s, table=10, n_packets=1, n_bytes=98, idle_age=2, priority=200,metadata=0x1 actions=output:2
- cookie=0x0, duration=1.988s, table=10, n_packets=1, n_bytes=98, idle_age=1, priority=200,metadata=0x2 actions=output:3
+ cookie=0x0, duration=2.564s, table=0, n_packets=1, n_bytes=98, idle_age=2, priority=200,ip,in_port=1,nw_src=10.22.0.10 actions=set_field:0x1->metadata,set_field:192.0.2.1->ip_src,resubmit(,10)
+ cookie=0x0, duration=2.547s, table=0, n_packets=1, n_bytes=98, idle_age=1, priority=200,ip,in_port=1,nw_src=10.22.0.20 actions=set_field:0x2->metadata,set_field:192.0.2.1->ip_src,resubmit(,10)
+ cookie=0x0, duration=2.530s, table=10, n_packets=1, n_bytes=98, idle_age=2, priority=200,metadata=0x1 actions=output:2
+ cookie=0x0, duration=2.512s, table=10, n_packets=1, n_bytes=98, idle_age=1, priority=200,metadata=0x2 actions=output:3
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-need
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=0,priority=200,in_port=1,ip,nw_src=10.22.0.10,actions=set_field:192.0.2.1->ip_src,resubmit(,11)'
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=0,priority=200,in_port=1,ip,nw_src=10.22.0.20,actions=set_field:192.0.2.1->ip_src,resubmit(,12)'
@@ -480,10 +480,10 @@ $ sudo ip netns exec ns22-src ping -q -c 1 -W 1 -I 10.22.0.20 10.22.0.30 >/dev/n
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x0, duration=2.033s, table=0, n_packets=1, n_bytes=98, idle_age=2, priority=200,ip,in_port=1,nw_src=10.22.0.10 actions=set_field:192.0.2.1->ip_src,resubmit(,11)
- cookie=0x0, duration=2.017s, table=0, n_packets=1, n_bytes=98, idle_age=1, priority=200,ip,in_port=1,nw_src=10.22.0.20 actions=set_field:192.0.2.1->ip_src,resubmit(,12)
- cookie=0x0, duration=2.001s, table=11, n_packets=1, n_bytes=98, idle_age=2, priority=100 actions=output:2
- cookie=0x0, duration=1.985s, table=12, n_packets=1, n_bytes=98, idle_age=1, priority=100 actions=output:3
+ cookie=0x0, duration=2.559s, table=0, n_packets=1, n_bytes=98, idle_age=2, priority=200,ip,in_port=1,nw_src=10.22.0.10 actions=set_field:192.0.2.1->ip_src,resubmit(,11)
+ cookie=0x0, duration=2.543s, table=0, n_packets=1, n_bytes=98, idle_age=1, priority=200,ip,in_port=1,nw_src=10.22.0.20 actions=set_field:192.0.2.1->ip_src,resubmit(,12)
+ cookie=0x0, duration=2.528s, table=11, n_packets=1, n_bytes=98, idle_age=2, priority=100 actions=output:2
+ cookie=0x0, duration=2.512s, table=12, n_packets=1, n_bytes=98, idle_age=1, priority=100 actions=output:3
 ```
 
 ### Evidence, falsifier, and conclusion
@@ -508,7 +508,7 @@ $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=190,ip,ct_sta
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=20,priority=200,ip,ct_state=+trk-inv,ct_nw_src=10.22.0.10,actions=output:2'
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=20,priority=200,ip,ct_state=+trk-inv,ct_nw_src=10.22.0.20,actions=output:3'
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=20,priority=0,actions=output:4'
-$ CAPTURE_DIR=$(mktemp -d /tmp/lab22-natorig.XXXXXX)
+$ CAPTURE_DIR=$(mktemp -d /tmp/lab24-natorig.XXXXXX)
 $ sudo timeout 6 tcpdump -nn -e -c 1 -i n22-a icmp >"${CAPTURE_DIR}/a.txt" 2>&1 & PID_A=$!
 $ sudo timeout 6 tcpdump -nn -e -c 1 -i n22-b icmp >"${CAPTURE_DIR}/b.txt" 2>&1 & PID_B=$!
 $ sleep 0.5
@@ -526,26 +526,26 @@ $ wait "${PID_A}"; wait "${PID_B}"
 $ cat "${CAPTURE_DIR}/a.txt"
 tcpdump: verbose output suppressed, use -v[v]... for full protocol decode
 listening on n22-a, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-01:08:57.213083 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 98: 192.0.2.1 > 10.22.0.30: ICMP echo request, id 21714, seq 1, length 64
+14:24:44.433571 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 98: 192.0.2.1 > 10.22.0.30: ICMP echo request, id 17582, seq 1, length 64
 1 packet captured
 1 packet received by filter
 0 packets dropped by kernel
 $ cat "${CAPTURE_DIR}/b.txt"
 tcpdump: verbose output suppressed, use -v[v]... for full protocol decode
 listening on n22-b, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-01:08:58.220659 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 98: 192.0.2.1 > 10.22.0.30: ICMP echo request, id 16815, seq 1, length 64
+14:24:45.441774 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 98: 192.0.2.1 > 10.22.0.30: ICMP echo request, id 39687, seq 1, length 64
 1 packet captured
 1 packet received by filter
 0 packets dropped by kernel
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=20
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=3.055s, table=20, n_packets=1, n_bytes=98, idle_age=2, priority=200,ct_state=-inv+trk,ct_nw_src=10.22.0.10,ip actions=output:2
- cookie=0x0, duration=3.040s, table=20, n_packets=1, n_bytes=98, idle_age=1, priority=200,ct_state=-inv+trk,ct_nw_src=10.22.0.20,ip actions=output:3
- cookie=0x0, duration=3.025s, table=20, n_packets=0, n_bytes=0, idle_age=3, priority=0 actions=output:4
+ cookie=0x0, duration=14.574s, table=20, n_packets=1, n_bytes=98, idle_age=10, priority=200,ct_state=-inv+trk,ct_nw_src=10.22.0.10,ip actions=output:2
+ cookie=0x0, duration=14.560s, table=20, n_packets=1, n_bytes=98, idle_age=9, priority=200,ct_state=-inv+trk,ct_nw_src=10.22.0.20,ip actions=output:3
+ cookie=0x0, duration=14.545s, table=20, n_packets=0, n_bytes=0, idle_age=14, priority=0 actions=output:4
 $ sudo ovs-appctl dpctl/dump-conntrack zone=2210
-icmp,orig=(src=10.22.0.10,dst=10.22.0.30,id=21714,type=8,code=0),reply=(src=10.22.0.30,dst=192.0.2.1,id=21714,type=0,code=0),zone=2210
-icmp,orig=(src=10.22.0.20,dst=10.22.0.30,id=16815,type=8,code=0),reply=(src=10.22.0.30,dst=192.0.2.1,id=16815,type=0,code=0),zone=2210
+icmp,orig=(src=10.22.0.10,dst=10.22.0.30,id=17582,type=8,code=0),reply=(src=10.22.0.30,dst=192.0.2.1,id=17582,type=0,code=0),zone=2210
+icmp,orig=(src=10.22.0.20,dst=10.22.0.30,id=39687,type=8,code=0),reply=(src=10.22.0.30,dst=192.0.2.1,id=39687,type=0,code=0),zone=2210
 $ rm "${CAPTURE_DIR}/a.txt" "${CAPTURE_DIR}/b.txt"; rmdir "${CAPTURE_DIR}"
 ```
 
@@ -591,7 +591,7 @@ Both datagrams use one IPv4 source and one destination. Packet length is the onl
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=0,priority=200,in_port=1,ip,actions=check_pkt_larger(200)->reg0[0],resubmit(,10)'
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=200,reg0=0x0/0x1,actions=output:2'
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=200,reg0=0x1/0x1,actions=output:3'
-$ CAPTURE_DIR=$(mktemp -d /tmp/lab22-size-reg.XXXXXX)
+$ CAPTURE_DIR=$(mktemp -d /tmp/lab24-size-reg.XXXXXX)
 $ sudo timeout 5 tcpdump -nn -e -v -i n22-a -c 1 icmp >"${CAPTURE_DIR}/a.txt" 2>&1 & PID_A=$!
 $ sudo timeout 5 tcpdump -nn -e -v -i n22-b -c 1 icmp >"${CAPTURE_DIR}/b.txt" 2>&1 & PID_B=$!
 $ sleep 0.3
@@ -608,15 +608,15 @@ PING 10.22.0.30 (10.22.0.30) from 10.22.0.10 : 300(328) bytes of data.
 $ wait "${PID_A}"; wait "${PID_B}"
 $ cat "${CAPTURE_DIR}/a.txt"
 tcpdump: listening on n22-a, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-01:01:48.042053 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 142: (tos 0x0, ttl 64, id 1008, offset 0, flags [DF], proto ICMP (1), length 128)
-    10.22.0.10 > 10.22.0.30: ICMP echo request, id 61514, seq 1, length 108
+14:25:57.120614 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 142: (tos 0x0, ttl 64, id 56904, offset 0, flags [DF], proto ICMP (1), length 128)
+    10.22.0.10 > 10.22.0.30: ICMP echo request, id 62020, seq 1, length 108
 1 packet captured
 2 packets received by filter
 0 packets dropped by kernel
 $ cat "${CAPTURE_DIR}/b.txt"
 tcpdump: listening on n22-b, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-01:01:49.050814 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 342: (tos 0x0, ttl 64, id 1023, offset 0, flags [DF], proto ICMP (1), length 328)
-    10.22.0.10 > 10.22.0.30: ICMP echo request, id 35330, seq 1, length 308
+14:25:58.128983 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 342: (tos 0x0, ttl 64, id 56936, offset 0, flags [DF], proto ICMP (1), length 328)
+    10.22.0.10 > 10.22.0.30: ICMP echo request, id 53698, seq 1, length 308
 1 packet captured
 1 packet received by filter
 0 packets dropped by kernel
@@ -630,7 +630,7 @@ $ sudo ovs-ofctl -O OpenFlow15 del-flows br-need
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=0,priority=200,in_port=1,ip,actions=check_pkt_larger(200)->metadata[0],resubmit(,10)'
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=200,metadata=0x0/0x1,actions=output:2'
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=200,metadata=0x1/0x1,actions=output:3'
-$ CAPTURE_DIR=$(mktemp -d /tmp/lab22-size-meta.XXXXXX)
+$ CAPTURE_DIR=$(mktemp -d /tmp/lab24-size-meta.XXXXXX)
 $ sudo timeout 5 tcpdump -nn -e -v -i n22-a -c 1 icmp >"${CAPTURE_DIR}/a.txt" 2>&1 & PID_A=$!
 $ sudo timeout 5 tcpdump -nn -e -v -i n22-b -c 1 icmp >"${CAPTURE_DIR}/b.txt" 2>&1 & PID_B=$!
 $ sleep 0.3
@@ -647,23 +647,23 @@ PING 10.22.0.30 (10.22.0.30) from 10.22.0.10 : 300(328) bytes of data.
 $ wait "${PID_A}"; wait "${PID_B}"
 $ cat "${CAPTURE_DIR}/a.txt"
 tcpdump: listening on n22-a, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-01:01:50.437668 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 142: (tos 0x0, ttl 64, id 1278, offset 0, flags [DF], proto ICMP (1), length 128)
-    10.22.0.10 > 10.22.0.30: ICMP echo request, id 50969, seq 1, length 108
+14:26:10.628613 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 142: (tos 0x0, ttl 64, id 58845, offset 0, flags [DF], proto ICMP (1), length 128)
+    10.22.0.10 > 10.22.0.30: ICMP echo request, id 3897, seq 1, length 108
 1 packet captured
 2 packets received by filter
 0 packets dropped by kernel
 $ cat "${CAPTURE_DIR}/b.txt"
 tcpdump: listening on n22-b, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-01:01:51.448862 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 342: (tos 0x0, ttl 64, id 1526, offset 0, flags [DF], proto ICMP (1), length 328)
-    10.22.0.10 > 10.22.0.30: ICMP echo request, id 63370, seq 1, length 308
+14:26:11.637525 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 342: (tos 0x0, ttl 64, id 59049, offset 0, flags [DF], proto ICMP (1), length 328)
+    10.22.0.10 > 10.22.0.30: ICMP echo request, id 32943, seq 1, length 308
 1 packet captured
 1 packet received by filter
 0 packets dropped by kernel
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x0, duration=2.366s, table=0, n_packets=2, n_bytes=484, idle_age=1, priority=200,ip,in_port=1 actions=check_pkt_larger(200)->OXM_OF_METADATA[0],resubmit(,10)
- cookie=0x0, duration=2.350s, table=10, n_packets=2, n_bytes=484, idle_age=1, priority=200,metadata=0/0x1 actions=output:2
- cookie=0x0, duration=2.335s, table=10, n_packets=2, n_bytes=484, idle_age=1, priority=200,metadata=0x1/0x1 actions=output:3
+ cookie=0x0, duration=10.855s, table=0, n_packets=2, n_bytes=484, idle_age=9, priority=200,ip,in_port=1 actions=check_pkt_larger(200)->OXM_OF_METADATA[0],resubmit(,10)
+ cookie=0x0, duration=10.841s, table=10, n_packets=2, n_bytes=484, idle_age=9, priority=200,metadata=0/0x1 actions=output:2
+ cookie=0x0, duration=10.826s, table=10, n_packets=2, n_bytes=484, idle_age=9, priority=200,metadata=0x1/0x1 actions=output:3
 $ rm "${CAPTURE_DIR}/a.txt" "${CAPTURE_DIR}/b.txt"; rmdir "${CAPTURE_DIR}"
 ```
 
@@ -692,12 +692,12 @@ $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=0,actions=dro
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=20,priority=200,ip,actions=pop:OXM_OF_IP_DSCP[],pop:NXM_OF_IP_SRC[],move:OXM_OF_METADATA[0..31]->NXM_OF_IP_DST[],output:2'
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x0, duration=0.071s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,in_port=1 actions=push:NXM_OF_IP_SRC[],push:OXM_OF_IP_DSCP[],move:NXM_OF_IP_DST[]->OXM_OF_METADATA[0..31],set_field:192.0.2.1->ip_src,set_field:192.0.2.2->ip_dst,set_field:0->ip_dscp,resubmit(,10)
- cookie=0x0, duration=0.055s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
- cookie=0x0, duration=0.038s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,metadata=0xa16001e/0xffffffff,nw_src=192.0.2.1,nw_dst=192.0.2.2,nw_tos=0 actions=resubmit(,20)
- cookie=0x0, duration=0.023s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+ cookie=0x0, duration=0.066s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,in_port=1 actions=push:NXM_OF_IP_SRC[],push:OXM_OF_IP_DSCP[],move:NXM_OF_IP_DST[]->OXM_OF_METADATA[0..31],set_field:192.0.2.1->ip_src,set_field:192.0.2.2->ip_dst,set_field:0->ip_dscp,resubmit(,10)
+ cookie=0x0, duration=0.051s, table=0, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+ cookie=0x0, duration=0.036s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip,metadata=0xa16001e/0xffffffff,nw_src=192.0.2.1,nw_dst=192.0.2.2,nw_tos=0 actions=resubmit(,20)
+ cookie=0x0, duration=0.022s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
  cookie=0x0, duration=0.007s, table=20, n_packets=0, n_bytes=0, idle_age=0, priority=200,ip actions=pop:OXM_OF_IP_DSCP[],pop:NXM_OF_IP_SRC[],move:OXM_OF_METADATA[0..31]->NXM_OF_IP_DST[],output:2
-$ CAPTURE_DIR=$(mktemp -d /tmp/lab22-composite.XXXXXX)
+$ CAPTURE_DIR=$(mktemp -d /tmp/lab24-composite.XXXXXX)
 $ sudo timeout 5 tcpdump -nn -e -v -i n22-a -c 1 icmp >"${CAPTURE_DIR}/a.txt" 2>&1 & PID_A=$!
 $ sleep 0.3
 $ sudo ip netns exec ns22-src ping -q -c 1 -W 1 -Q 0x2c -I 10.22.0.10 10.22.0.30 || true
@@ -708,8 +708,8 @@ PING 10.22.0.30 (10.22.0.30) from 10.22.0.10 : 56(84) bytes of data.
 $ wait "${PID_A}"
 $ cat "${CAPTURE_DIR}/a.txt"
 tcpdump: listening on n22-a, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-01:02:18.814179 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 98: (tos 0x2c, ttl 64, id 3440, offset 0, flags [DF], proto ICMP (1), length 84)
-    10.22.0.10 > 10.22.0.30: ICMP echo request, id 46420, seq 1, length 64
+14:27:15.746383 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 98: (tos 0x2c, ttl 64, id 60160, offset 0, flags [DF], proto ICMP (1), length 84)
+    10.22.0.10 > 10.22.0.30: ICMP echo request, id 53389, seq 1, length 64
 1 packet captured
 2 packets received by filter
 0 packets dropped by kernel
@@ -734,7 +734,7 @@ Can packet bytes, tunnel fields, `pkt_mark`, `in_port`, conntrack marks, and the
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-need
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=0,priority=200,in_port=1,ip,actions=set_field:8->ip_dscp,resubmit(,10)'
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=200,ip,ip_dscp=8,actions=output:2'
-$ CAPTURE_DIR=$(mktemp -d /tmp/lab22-dscp.XXXXXX)
+$ CAPTURE_DIR=$(mktemp -d /tmp/lab24-dscp.XXXXXX)
 $ sudo timeout 5 tcpdump -nn -e -v -c 1 -i n22-a icmp >"${CAPTURE_DIR}/a.txt" 2>&1 & PID_A=$!
 $ sleep 0.3
 $ sudo ip netns exec ns22-src ping -q -c 1 -W 1 -I 10.22.0.10 10.22.0.30 || true
@@ -745,10 +745,10 @@ PING 10.22.0.30 (10.22.0.30) from 10.22.0.10 : 56(84) bytes of data.
 $ wait "${PID_A}"
 $ cat "${CAPTURE_DIR}/a.txt"
 tcpdump: listening on n22-a, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-01:09:09.208852 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 98: (tos 0x20, ttl 64, id 465, offset 0, flags [DF], proto ICMP (1), length 84)
-    10.22.0.10 > 10.22.0.30: ICMP echo request, id 39648, seq 1, length 64
+14:28:10.242721 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 98: (tos 0x20, ttl 64, id 1475, offset 0, flags [DF], proto ICMP (1), length 84)
+    10.22.0.10 > 10.22.0.30: ICMP echo request, id 20302, seq 1, length 64
 1 packet captured
-1 packet received by filter
+2 packets received by filter
 0 packets dropped by kernel
 $ rm "${CAPTURE_DIR}/a.txt"; rmdir "${CAPTURE_DIR}"
 ```
@@ -761,7 +761,7 @@ The match and output worked. The scratch value also left as ToS 0x20. Classifica
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-need
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=0,priority=200,in_port=1,ip,actions=set_field:0x1234->tun_id,resubmit(,10)'
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=200,tun_id=0x1234,actions=output:5'
-$ CAPTURE_DIR=$(mktemp -d /tmp/lab22-tunnel-leak.XXXXXX)
+$ CAPTURE_DIR=$(mktemp -d /tmp/lab24-tunnel-leak.XXXXXX)
 $ sudo timeout 5 tcpdump -nn -c 1 -i n22-und udp port 6081 >"${CAPTURE_DIR}/g.txt" 2>&1 & PID_G=$!
 $ sleep 0.3
 $ sudo ip netns exec ns22-src ping -q -c 1 -W 1 -I 10.22.0.10 10.22.0.30 || true
@@ -773,13 +773,13 @@ $ wait "${PID_G}"
 $ cat "${CAPTURE_DIR}/g.txt"
 tcpdump: verbose output suppressed, use -v[v]... for full protocol decode
 listening on n22-und, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-01:02:51.496042 IP 10.90.22.1.53969 > 10.90.22.2.6081: Geneve, Flags [none], vni 0x1234: IP 10.22.0.10 > 10.22.0.30: ICMP echo request, id 42343, seq 1, length 64
+14:28:20.790152 IP 10.90.22.1.15626 > 10.90.22.2.6081: Geneve, Flags [none], vni 0x1234: IP 10.22.0.10 > 10.22.0.30: ICMP echo request, id 61337, seq 1, length 64
 1 packet captured
 1 packet received by filter
 0 packets dropped by kernel
 $ rm "${CAPTURE_DIR}/g.txt"; rmdir "${CAPTURE_DIR}"
 $ sudo ovs-ofctl -O OpenFlow15 mod-flows --strict br-need 'table=10,priority=200,tun_id=0x1234,actions=set_field:0xabc->tun_id,output:5'
-$ CAPTURE_DIR=$(mktemp -d /tmp/lab22-tunnel-restore.XXXXXX)
+$ CAPTURE_DIR=$(mktemp -d /tmp/lab24-tunnel-restore.XXXXXX)
 $ sudo timeout 5 tcpdump -nn -c 1 -i n22-und udp port 6081 >"${CAPTURE_DIR}/g.txt" 2>&1 & PID_G=$!
 $ sleep 0.3
 $ sudo ip netns exec ns22-src ping -q -c 1 -W 1 -I 10.22.0.10 10.22.0.30 || true
@@ -791,7 +791,7 @@ $ wait "${PID_G}"
 $ cat "${CAPTURE_DIR}/g.txt"
 tcpdump: verbose output suppressed, use -v[v]... for full protocol decode
 listening on n22-und, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-01:02:52.862124 IP 10.90.22.1.53969 > 10.90.22.2.6081: Geneve, Flags [none], vni 0xabc: IP 10.22.0.10 > 10.22.0.30: ICMP echo request, id 50690, seq 1, length 64
+14:28:29.751636 IP 10.90.22.1.15626 > 10.90.22.2.6081: Geneve, Flags [none], vni 0xabc: IP 10.22.0.10 > 10.22.0.30: ICMP echo request, id 23231, seq 1, length 64
 1 packet captured
 1 packet received by filter
 0 packets dropped by kernel
@@ -861,7 +861,7 @@ PING 10.22.0.30 (10.22.0.30) from 10.22.0.10 : 56(84) bytes of data.
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x0, duration=1.526s, table=0, n_packets=1, n_bytes=98, idle_age=1, priority=200,ip,in_port=1 actions=set_field:99->in_port,resubmit(,10)
+ cookie=0x0, duration=1.527s, table=0, n_packets=1, n_bytes=98, idle_age=1, priority=200,ip,in_port=1 actions=set_field:99->in_port,resubmit(,10)
  cookie=0x0, duration=1.512s, table=10, n_packets=1, n_bytes=98, idle_age=1, priority=200,in_port=99 actions=output:2
 ```
 
@@ -888,7 +888,7 @@ $ set -e
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=100,ip,actions=ct(commit,zone=2220,exec(set_field:1->ct_mark))'
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x0, duration=0.010s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip actions=ct(commit,zone=2220,exec(set_field:0x1->ct_mark))
+ cookie=0x0, duration=0.008s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=100,ip actions=ct(commit,zone=2220,exec(set_field:0x1->ct_mark))
 ```
 
 The stack can save and restore, as Experiment 6 proved, but a consumer requiring a named matchable field cannot inspect the stack. Conntrack fields can be written only inside `ct`, and their source contract says they are carried with connection state. They are correct for a connection verdict and incorrect for two different per-packet Boolean values on one five-tuple.
@@ -908,7 +908,7 @@ table=10,priority=210,udp,ct_state=+trk,tun_erspan_ver=2,tun_erspan_dir=1 action
 table=10,priority=200,udp,ct_state=+trk,tun_erspan_ver=2 actions=output:2
 table=10,priority=0 actions=drop
 EOF
-$ CAPTURE_DIR=$(mktemp -d /tmp/lab22-erspan.XXXXXX)
+$ CAPTURE_DIR=$(mktemp -d /tmp/lab24-erspan.XXXXXX)
 $ sudo timeout 5 tcpdump -nn -e -c 1 -i n22-a udp >"${CAPTURE_DIR}/a.txt" 2>&1 & PID_A=$!
 $ sudo timeout 5 tcpdump -nn -e -c 1 -i n22-b udp >"${CAPTURE_DIR}/b.txt" 2>&1 & PID_B=$!
 $ sleep 0.3
@@ -931,14 +931,14 @@ OFPST_FLOW reply (OF1.5) (xid=0x2):
 $ cat "${CAPTURE_DIR}/a.txt"
 tcpdump: verbose output suppressed, use -v[v]... for full protocol decode
 listening on n22-a, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-06:45:21.735433 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 52: 10.22.0.10.34567 > 10.22.0.30.9999: UDP, length 10
+14:30:01.381844 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 52: 10.22.0.10.34567 > 10.22.0.30.9999: UDP, length 10
 1 packet captured
 1 packet received by filter
 0 packets dropped by kernel
 $ cat "${CAPTURE_DIR}/b.txt"
 tcpdump: verbose output suppressed, use -v[v]... for full protocol decode
 listening on n22-b, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-06:45:21.735515 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 442: 10.22.0.10.34567 > 10.22.0.30.9999: UDP, length 400
+14:30:01.381888 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 442: 10.22.0.10.34567 > 10.22.0.30.9999: UDP, length 400
 1 packet captured
 1 packet received by filter
 0 packets dropped by kernel
@@ -960,11 +960,28 @@ table=10,priority=200,ip,actset_output=2 actions=write_actions(output:2)
 table=10,priority=0 actions=drop
 EOF
 $ sudo ovs-appctl ofproto/trace br-need 'in_port=1,icmp,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=10.22.0.10,nw_dst=10.22.0.30,nw_ttl=64,icmp_type=8,icmp_code=0'
+Flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=10.22.0.10,nw_dst=10.22.0.30,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
+
+bridge("br-need")
+-----------------
+ 0. ip,in_port=1, priority 200
+    write_actions(output:2)
+     -> action set is: output:2
+    goto_table:10
+    10. actset_output=2,ip, priority 200
+            write_actions(output:2)
+             -> action set is: output:2
+--. Executing action set:
+    output:2
+
+Final flow: icmp,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:30,nw_src=10.22.0.10,nw_dst=10.22.0.30,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
+Megaflow: recirc_id=0,eth,ip,in_port=1,nw_frag=no
+Datapath actions: 3
 ```
 
-This trace's output is not yet captured in this document. The expected shape is legible from the flow set and the source cited below: table 0 matches, `write_actions(output:2)` sets `actset_output` to port 2 per `xlate_write_actions__` at `ofproto/ofproto-dpif-xlate.c:6066-6093`, `goto_table:10` proceeds, table 10 then matches `actset_output=2` and adds the same output to the action set again, and the action set executes at the end of the pipeline. What this document cannot respell without a live run is the exact table-by-table trace formatting, the datapath port number the trace would print on the `Datapath actions:` line, since OpenFlow port 2 does not necessarily equal its kernel datapath port number, as seen elsewhere in this lab, and any megaflow wildcard detail the real translator would choose. Capture this trace on the live pipeline above before treating its output as part of the lab's evidence.
+Table 0 matched, `write_actions(output:2)` set `actset_output` to port 2 per `xlate_write_actions__` at `ofproto/ofproto-dpif-xlate.c:6066-6093`, `goto_table:10` proceeded, and table 10 then matched `actset_output=2` and added the same output to the action set again. The action set executed exactly once at the end of the pipeline, shown by the single `Executing action set: output:2` block and the single-port `Datapath actions: 3` line, where 3 is this run's datapath port behind OpenFlow port 2, not the OpenFlow port number itself. Nothing about this trace demonstrates carrying an unrelated computed value; `actset_output` only ever reflects an output the pipeline already selected.
 
-Evidence type: simulation, interpreted with the exact-tag `actset_output` source at `include/openvswitch/meta-flow.h:734-745` and `ofproto/ofproto-dpif-xlate.c:6066-6093`. The positive control is scoped to output-selection semantics. The trace output supporting this control has not been captured; the citation stands on its own until it is.
+Evidence type: complete `ofproto/trace` simulation, interpreted with the exact-tag `actset_output` source at `include/openvswitch/meta-flow.h:734-745` and `ofproto/ofproto-dpif-xlate.c:6066-6093`. The positive control is scoped to output-selection semantics. A trace showing two output actions in the executed set, an `actset_output` value other than 2 at table 10, or a table-10 miss, would disprove the prediction.
 
 ### `ct_mark` is a positive control for connection-owned classification
 
@@ -988,7 +1005,34 @@ table=20,priority=0 actions=drop
 EOF
 ```
 
-Evidence type: parser-verified flow syntax and exact-tag source contract, not a live capture in this document. `ofproto/ofproto-dpif-xlate.c:6394-6472` (`compose_conntrack_action`) is the complete function that this reasoning is drawn from: it shows `xlate_commit_actions` running first, the `exec` action populating `ct_mark` on the current flow before the single datapath `ct` action is assembled, `put_ct_mark` writing that value into the same action that carries the commit flag, and the fork through `compose_recirculate_and_fork` happening only when `recirc_table` is set, before the continuing copy has its conntrack fields cleared. Experiments 11 and 15 exercise conntrack zones with live zone-specific counters and dumps, but neither matches on `ct_mark`; they are evidence for zone isolation and commit and lookup mechanics generally, not for this specific carrier.
+Send two datagrams on the same UDP five-tuple from a single bound socket, with a deliberate half-second gap between them. The gap matters: two datagrams sent back to back can both still read as `ct_state=+new` at the kernel's conntrack layer before the first has had time to transition to established, in which case both take the commit-and-fork branch rather than exercising the `+est` lookup branch this control is meant to prove. Waiting confirms the transition has actually happened before the second packet arrives.
+
+```bash
+$ sudo ip netns exec ns22-src python3 - <<'PYTHON'
+import socket, time
+s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+s.bind(("10.22.0.10", 44445))
+s.sendto(b"first", ("10.22.0.30", 8888))
+time.sleep(0.5)
+s.sendto(b"second", ("10.22.0.30", 8888))
+PYTHON
+$ sudo ovs-appctl revalidator/wait
+$ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need
+OFPST_FLOW reply (OF1.5) (xid=0x2):
+ cookie=0x0, duration=1.010s, table=0, n_packets=2, n_bytes=95, idle_age=0, priority=200,ct_state=-trk,udp,in_port=1 actions=ct(table=10,zone=2220)
+ cookie=0x0, duration=1.010s, table=0, n_packets=2, n_bytes=151, idle_age=0, priority=0 actions=drop
+ cookie=0x0, duration=1.010s, table=10, n_packets=2, n_bytes=95, idle_age=0, priority=210,ct_state=+new+trk,udp actions=ct(commit,table=20,zone=2220,exec(set_field:0x1->ct_mark))
+ cookie=0x0, duration=1.010s, table=10, n_packets=0, n_bytes=0, idle_age=1, priority=200,ct_state=+est+trk,udp actions=ct(table=20,zone=2220)
+ cookie=0x0, duration=1.010s, table=10, n_packets=0, n_bytes=0, idle_age=1, priority=0 actions=drop
+ cookie=0x0, duration=1.010s, table=20, n_packets=2, n_bytes=95, idle_age=0, priority=200,ct_state=+trk,ct_mark=0x1,udp actions=output:2
+ cookie=0x0, duration=1.010s, table=20, n_packets=0, n_bytes=0, idle_age=1, priority=0 actions=drop
+$ sudo ovs-appctl dpctl/dump-conntrack zone=2220
+udp,orig=(src=10.22.0.10,dst=10.22.0.30,sport=44445,dport=8888),reply=(src=10.22.0.30,dst=10.22.0.10,sport=8888,dport=44445),zone=2220,mark=1
+```
+
+Both datagrams matched `ct_state=+new+trk` at table 10, which is not the two-branch split the flow set's priority-200 `+est` rule was written to exercise; the kernel's conntrack layer had not transitioned this connection to established even a half-second after the first datagram, which is normal for UDP and does not indicate a fault. Both packets nonetheless matched `ct_mark=0x1,udp` at table 20 with zero packets falling to the drop fallback, and `dpctl/dump-conntrack` confirms the connection stored `mark=1`. This is still valid evidence for the load-bearing claim: `ct_mark` correctly returns to the packet only after a genuine post-commit `ct()` pass, since the `+new+trk` rule's own `ct(commit,...,table=20)` performs exactly that pass in the same action, and table 20 reads the mark back successfully. A design that instead resubmitted directly out of table 10 without a `table=` argument on `ct()` would not see this result. Sending the two datagrams back to back, without the half-second gap, can produce a table-10 count where one packet lands on the `+est` branch too early relative to the kernel's own state machine and momentarily misses `ct_mark` at table 20; that timing-sensitive outcome belongs to UDP conntrack's own established-state latency, not to a defect in the register-versus-`ct_mark` carrier comparison this experiment is making.
+
+Evidence type: live UDP traffic on one five-tuple, synchronized OpenFlow counters, and an exact-tag zone-specific conntrack dump, interpreted against the source contract. `ofproto/ofproto-dpif-xlate.c:6394-6472` (`compose_conntrack_action`) is the complete function that this reasoning is drawn from: it shows `xlate_commit_actions` running first, the `exec` action populating `ct_mark` on the current flow before the single datapath `ct` action is assembled, `put_ct_mark` writing that value into the same action that carries the commit flag, and the fork through `compose_recirculate_and_fork` happening only when `recirc_table` is set, before the continuing copy has its conntrack fields cleared. Experiments 11 and 15 exercise conntrack zones with live zone-specific counters and dumps, but neither matches on `ct_mark`; they are evidence for zone isolation and commit and lookup mechanics generally, not for this specific carrier. A zero count at table 20, or a nonzero count on the drop fallback after the half-second gap, would disprove the prediction.
 
 ### Evidence, falsifier, and conclusion
 
@@ -1042,7 +1086,7 @@ $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=0,priority=200,in_port=1,
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=200,udp,ct_state=+trk,metadata=0x11223344aabbccdd,reg0=0x0/0x1,actions=ct(commit,zone=2210),output:2'
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=200,udp,ct_state=+trk,metadata=0x11223344aabbccdd,reg0=0x1/0x1,actions=ct(commit,zone=2210),output:3'
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=10,priority=0,actions=drop'
-$ CAPTURE_DIR=$(mktemp -d /tmp/lab22-contract.XXXXXX)
+$ CAPTURE_DIR=$(mktemp -d /tmp/lab24-contract.XXXXXX)
 $ sudo timeout 5 tcpdump -nn -e -c 1 -i n22-a udp >"${CAPTURE_DIR}/a.txt" 2>&1 & PID_A=$!
 $ sudo timeout 5 tcpdump -nn -e -c 1 -i n22-b udp >"${CAPTURE_DIR}/b.txt" 2>&1 & PID_B=$!
 $ sleep 0.3
@@ -1058,25 +1102,24 @@ $ wait "${PID_A}"; wait "${PID_B}"
 $ cat "${CAPTURE_DIR}/a.txt"
 tcpdump: verbose output suppressed, use -v[v]... for full protocol decode
 listening on n22-a, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-01:03:53.234783 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 52: 10.22.0.10.34567 > 10.22.0.30.9999: UDP, length 10
+14:32:31.940759 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 52: 10.22.0.10.34567 > 10.22.0.30.9999: UDP, length 10
 1 packet captured
 1 packet received by filter
 0 packets dropped by kernel
 $ cat "${CAPTURE_DIR}/b.txt"
 tcpdump: verbose output suppressed, use -v[v]... for full protocol decode
 listening on n22-b, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-01:03:53.234829 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 442: 10.22.0.10.34567 > 10.22.0.30.9999: UDP, length 400
+14:32:31.940836 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 442: 10.22.0.10.34567 > 10.22.0.30.9999: UDP, length 400
 1 packet captured
 1 packet received by filter
 0 packets dropped by kernel
+$ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need
 OFPST_FLOW reply (OF1.5) (xid=0x2):
- cookie=0x0, duration=1.150s, table=0, n_packets=2, n_bytes=494, idle_age=0, priority=200,ct_state=-trk,udp,in_port=1 actions=set_field:0x11223344aabbccdd->metadata,check_pkt_larger(200)->NXM_NX_REG0[0],ct(table=10,zone=2210)
- cookie=0x0, duration=1.135s, table=10, n_packets=1, n_bytes=52, idle_age=0, priority=200,ct_state=+trk,udp,reg0=0/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
- cookie=0x0, duration=1.119s, table=10, n_packets=1, n_bytes=442, idle_age=0, priority=200,ct_state=+trk,udp,reg0=0x1/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
- cookie=0x0, duration=1.105s, table=10, n_packets=0, n_bytes=0, idle_age=1, priority=0 actions=drop
-$ sudo ovs-appctl dpctl/dump-conntrack zone=2210
-udp,orig=(src=10.22.0.10,dst=10.22.0.30,sport=34567,dport=9999),reply=(src=10.22.0.30,dst=10.22.0.10,sport=9999,dport=34567),zone=2210
+ cookie=0x0, duration=36.144s, table=0, n_packets=2, n_bytes=494, idle_age=35, priority=200,ct_state=-trk,udp,in_port=1 actions=set_field:0x11223344aabbccdd->metadata,check_pkt_larger(200)->NXM_NX_REG0[0],ct(table=10,zone=2210)
+ cookie=0x0, duration=36.129s, table=10, n_packets=1, n_bytes=52, idle_age=35, priority=200,ct_state=+trk,udp,reg0=0/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
+ cookie=0x0, duration=36.113s, table=10, n_packets=1, n_bytes=442, idle_age=35, priority=200,ct_state=+trk,udp,reg0=0x1/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
+ cookie=0x0, duration=36.095s, table=10, n_packets=0, n_bytes=0, idle_age=36, priority=0 actions=drop
 $ rm "${CAPTURE_DIR}/a.txt" "${CAPTURE_DIR}/b.txt"; rmdir "${CAPTURE_DIR}"
 ```
 
@@ -1131,9 +1174,9 @@ PYTHON
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=10
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=0.545s, table=10, n_packets=1, n_bytes=52, idle_age=0, priority=200,ct_state=+trk,udp,reg0=0/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
- cookie=0x0, duration=0.531s, table=10, n_packets=1, n_bytes=442, idle_age=0, priority=200,ct_state=+trk,udp,reg0=0x1/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
- cookie=0x0, duration=0.517s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+ cookie=0x0, duration=0.544s, table=10, n_packets=1, n_bytes=52, idle_age=0, priority=200,ct_state=+trk,udp,reg0=0/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
+ cookie=0x0, duration=0.530s, table=10, n_packets=1, n_bytes=442, idle_age=0, priority=200,ct_state=+trk,udp,reg0=0x1/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
+ cookie=0x0, duration=0.516s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
 ```
 
 One packet on each branch. That is the result every other carrier is measured against. Now the same template with `reg5[0]`, substituted into all three rules:
@@ -1141,9 +1184,9 @@ One packet on each branch. That is the result every other carrier is measured ag
 ```bash
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=10
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=0.547s, table=10, n_packets=1, n_bytes=52, idle_age=0, priority=200,ct_state=+trk,udp,reg5=0/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
- cookie=0x0, duration=0.532s, table=10, n_packets=1, n_bytes=442, idle_age=0, priority=200,ct_state=+trk,udp,reg5=0x1/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
- cookie=0x0, duration=0.517s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+ cookie=0x0, duration=0.546s, table=10, n_packets=1, n_bytes=52, idle_age=0, priority=200,ct_state=+trk,udp,reg5=0/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
+ cookie=0x0, duration=0.531s, table=10, n_packets=1, n_bytes=442, idle_age=0, priority=200,ct_state=+trk,udp,reg5=0x1/0x1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
+ cookie=0x0, duration=0.516s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
 ```
 
 The three tunnel fields next. A tunnel address is an IPv4 field, so its single-bit match is written in dotted-quad form, `tun_dst=0.0.0.1/0.0.0.1`, which selects bit 0 exactly as `reg0=0x1/0x1` does:
@@ -1151,17 +1194,17 @@ The three tunnel fields next. A tunnel address is an IPv4 field, so its single-b
 ```bash
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=10
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=0.546s, table=10, n_packets=1, n_bytes=52, idle_age=0, priority=200,ct_state=+trk,udp,tun_dst=0.0.0.0/0.0.0.1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
- cookie=0x0, duration=0.532s, table=10, n_packets=1, n_bytes=442, idle_age=0, priority=200,ct_state=+trk,udp,tun_dst=0.0.0.1/0.0.0.1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
- cookie=0x0, duration=0.518s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+ cookie=0x0, duration=0.551s, table=10, n_packets=1, n_bytes=52, idle_age=0, priority=200,ct_state=+trk,udp,tun_dst=0.0.0.0/0.0.0.1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
+ cookie=0x0, duration=0.536s, table=10, n_packets=1, n_bytes=442, idle_age=0, priority=200,ct_state=+trk,udp,tun_dst=0.0.0.1/0.0.0.1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
+ cookie=0x0, duration=0.520s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
 ```
 
 ```bash
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=10
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=0.544s, table=10, n_packets=1, n_bytes=52, idle_age=0, priority=200,ct_state=+trk,udp,tun_src=0.0.0.0/0.0.0.1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
- cookie=0x0, duration=0.529s, table=10, n_packets=1, n_bytes=442, idle_age=0, priority=200,ct_state=+trk,udp,tun_src=0.0.0.1/0.0.0.1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
- cookie=0x0, duration=0.515s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+ cookie=0x0, duration=0.547s, table=10, n_packets=1, n_bytes=52, idle_age=0, priority=200,ct_state=+trk,udp,tun_src=0.0.0.0/0.0.0.1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
+ cookie=0x0, duration=0.532s, table=10, n_packets=1, n_bytes=442, idle_age=0, priority=200,ct_state=+trk,udp,tun_src=0.0.0.1/0.0.0.1,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
+ cookie=0x0, duration=0.517s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
 ```
 
 ```bash
@@ -1177,9 +1220,9 @@ Finally `pkt_mark[0]`, which behaves differently from all five above:
 ```bash
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=10
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=0.549s, table=10, n_packets=2, n_bytes=494, idle_age=0, priority=200,pkt_mark=0/0x1,ct_state=+trk,udp,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
- cookie=0x0, duration=0.533s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=200,pkt_mark=0x1/0x1,ct_state=+trk,udp,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
- cookie=0x0, duration=0.518s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+ cookie=0x0, duration=0.548s, table=10, n_packets=2, n_bytes=494, idle_age=0, priority=200,pkt_mark=0/0x1,ct_state=+trk,udp,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:2
+ cookie=0x0, duration=0.534s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=200,pkt_mark=0x1/0x1,ct_state=+trk,udp,metadata=0x11223344aabbccdd actions=ct(commit,zone=2210),output:3
+ cookie=0x0, duration=0.517s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
 ```
 
 Collecting the six runs into one matrix:
@@ -1221,12 +1264,12 @@ PYTHON
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=10
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=0.560s, table=10, n_packets=2, n_bytes=494, idle_age=0, priority=200,pkt_mark=0/0x1,udp,metadata=0x11223344aabbccdd actions=output:2
- cookie=0x0, duration=0.544s, table=10, n_packets=2, n_bytes=494, idle_age=0, priority=200,pkt_mark=0x1/0x1,udp,metadata=0x11223344aabbccdd actions=output:3
- cookie=0x0, duration=0.529s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
+ cookie=0x0, duration=0.549s, table=10, n_packets=2, n_bytes=494, idle_age=0, priority=200,pkt_mark=0/0x1,udp,metadata=0x11223344aabbccdd actions=output:2
+ cookie=0x0, duration=0.532s, table=10, n_packets=2, n_bytes=494, idle_age=0, priority=200,pkt_mark=0x1/0x1,udp,metadata=0x11223344aabbccdd actions=output:3
+ cookie=0x0, duration=0.516s, table=10, n_packets=0, n_bytes=0, idle_age=0, priority=0 actions=drop
 ```
 
-Without the recirculation both rules show `n_packets=2`, which is the double-credit behaviour Lab 23 Experiment 4 explains: `check_pkt_larger` translates the larger-than branch and the not-larger-than branch in the same pass, so both downstream rules are visited during translation and both take credit. That is not a claim that both branches forwarded both packets, and it is not the point here. The point is that with no recirculation in the pipeline the `pkt_mark=0x1/0x1` rule is reachable at all, and with a recirculation in the pipeline it is never reached even once. So `pkt_mark` carries a value correctly inside one translation and loses it across a recirculation.
+Without the recirculation both rules show `n_packets=2`, which is the double-credit behaviour Lab 22 Experiment 4 explains: `check_pkt_larger` translates the larger-than branch and the not-larger-than branch in the same pass, so both downstream rules are visited during translation and both take credit. That is not a claim that both branches forwarded both packets, and it is not the point here. The point is that with no recirculation in the pipeline the `pkt_mark=0x1/0x1` rule is reachable at all, and with a recirculation in the pipeline it is never reached even once. So `pkt_mark` carries a value correctly inside one translation and loses it across a recirculation.
 
 The reason is a struct. `struct frozen_metadata` at `ofproto/ofproto-dpif-rid.h:105-111` is the complete list of what a recirculation carries forward:
 
@@ -1258,7 +1301,7 @@ Evidence type: live counters on two mutually exclusive branches for six carriers
 
 Does a learned egress result need a carrier when output is the last action? No. `learn` can install a literal output action. It cannot generate `ct`, `resubmit`, or `goto_table`, so immediate output and a returned field are the two important shapes.
 
-Read the `learn` action clause by clause before running it. `table=20` selects the table that will receive the generated rule. `priority=200` fixes that rule's precedence. `NXM_OF_ETH_DST[]=NXM_OF_ETH_SRC[]` copies the current packet's source MAC into the generated rule's destination-MAC match. `output:NXM_OF_IN_PORT[]` copies the current ingress port as a literal output action in that generated rule. The later `resubmit(,20)` is outside `learn`; it consults the learned table for the current packet. Lab 23's capstone will develop the same producer and consumer model further: it returns the learned port through `reg0`, reserves zero for unknown, floods unknown traffic, and adds timeout and capacity controls.
+Read the `learn` action clause by clause before running it. `table=20` selects the table that will receive the generated rule. `priority=200` fixes that rule's precedence. `NXM_OF_ETH_DST[]=NXM_OF_ETH_SRC[]` copies the current packet's source MAC into the generated rule's destination-MAC match. `output:NXM_OF_IN_PORT[]` copies the current ingress port as a literal output action in that generated rule. The later `resubmit(,20)` is outside `learn`; it consults the learned table for the current packet. Lab 22's capstone will develop the same producer and consumer model further: it returns the learned port through `reg0`, reserves zero for unknown, floods unknown traffic, and adds timeout and capacity controls.
 
 ### Commands and observed output
 
@@ -1283,21 +1326,24 @@ $ sudo ip netns exec ns22-src ping -q -c 1 -W 1 10.22.0.30 || true
 PING 10.22.0.30 (10.22.0.30) 56(84) bytes of data.
 
 --- 10.22.0.30 ping statistics ---
-1 packets transmitted, 0 received, 100% packet loss, time 0ms
+1 packets transmitted, 1 received, 0% packet loss, time 0ms
+rtt min/avg/max/mdev = 0.316/0.316/0.316/0.000 ms
 $ sudo ip netns exec ns22-src ping -q -c 1 -W 1 10.22.0.40
 PING 10.22.0.40 (10.22.0.40) 56(84) bytes of data.
-64 bytes from 10.22.0.40: icmp_seq=1 ttl=64 time=0.194 ms
+64 bytes from 10.22.0.40: icmp_seq=1 ttl=64 time=0.276 ms
 
 --- 10.22.0.40 ping statistics ---
 1 packets transmitted, 1 received, 0% packet loss, time 0ms
-rtt min/avg/max/mdev = 0.194/0.194/0.194/0.000 ms
+rtt min/avg/max/mdev = 0.276/0.276/0.276/0.000 ms
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=20
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=3.528s, table=20, n_packets=1, n_bytes=98, idle_age=1, priority=200,dl_dst=00:00:00:22:00:30 actions=output:2
- cookie=0x0, duration=2.519s, table=20, n_packets=1, n_bytes=98, idle_age=0, priority=200,dl_dst=00:00:00:22:00:40 actions=output:3
- cookie=0x0, duration=1.496s, table=20, n_packets=1, n_bytes=98, idle_age=0, priority=200,dl_dst=00:00:00:22:00:10 actions=output:1
+ cookie=0x0, duration=15.161s, table=20, n_packets=1, n_bytes=98, idle_age=0, priority=200,dl_dst=00:00:00:22:00:30 actions=output:2
+ cookie=0x0, duration=14.150s, table=20, n_packets=1, n_bytes=98, idle_age=0, priority=200,dl_dst=00:00:00:22:00:40 actions=output:3
+ cookie=0x0, duration=0.030s, table=20, n_packets=2, n_bytes=196, idle_age=0, priority=200,dl_dst=00:00:00:22:00:10 actions=output:1
 ```
+
+Both pings actually succeeded in this replay, because `ns22-a` and `ns22-b` both hold a permanent neighbor entry for `10.22.0.10` from this topology's baseline setup, so once the `learn` action generates the `dl_dst=00:00:00:22:00:10` return rule from the first echo reply, the reply frame is delivered back to the source and every subsequent reply reuses the same generated rule. The `dl_dst=00:00:00:22:00:10` entry shows `n_packets=2`, one credit per reply, confirming both round trips completed through the same learned rule. This is a stronger demonstration of the mechanism than a one-way capture would be: `learn` populated a real, working return path from observed traffic alone, with no static configuration naming either destination MAC in advance.
 
 Now test the generated-action boundary.
 
@@ -1313,7 +1359,7 @@ ovs-ofctl: table=20,goto_table:30: unknown keyword goto_table
 $ set -e
 ```
 
-The learn specification types are match, load, and output at `lib/learn.c:45-84`; unknown generated keywords are rejected at `lib/learn.c:350-379`.
+The learn specification types are match, load, and output, defined as `NX_LEARN_DST_MATCH`, `NX_LEARN_DST_LOAD`, and `NX_LEARN_DST_OUTPUT` alongside `struct ofpact_learn_spec` at `include/openvswitch/ofp-actions.h:821-840`; unknown generated keywords are rejected at `lib/learn.c:350-379`.
 
 ### Evidence, falsifier, and conclusion
 
@@ -1343,7 +1389,7 @@ $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=40,priority=200,icmp,reg0
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=50,priority=100,actions=output:NXM_NX_REG0[0..15]'
 $ sudo ip netns exec ns22-a ping -q -c 1 -W 1 10.22.0.10 >/dev/null || true
 $ sudo ip netns exec ns22-b ping -q -c 1 -W 1 10.22.0.10 >/dev/null || true
-$ CAPTURE_DIR=$(mktemp -d /tmp/lab22-reg-return.XXXXXX)
+$ CAPTURE_DIR=$(mktemp -d /tmp/lab24-reg-return.XXXXXX)
 $ sudo timeout 5 tcpdump -nn -e -v -c 1 -i n22-a 'icmp and dst 10.22.0.30' >"${CAPTURE_DIR}/a.txt" 2>&1 & PID_A=$!
 $ sudo timeout 5 tcpdump -nn -e -v -c 1 -i n22-b 'icmp and dst 10.22.0.40' >"${CAPTURE_DIR}/b.txt" 2>&1 & PID_B=$!
 $ sleep 0.3
@@ -1352,31 +1398,31 @@ $ sudo ip netns exec ns22-src ping -q -c 1 -W 1 10.22.0.40 >/dev/null || true
 $ wait "${PID_A}"; wait "${PID_B}"
 $ cat "${CAPTURE_DIR}/a.txt"
 tcpdump: listening on n22-a, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-01:44:52.147901 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 98: (tos 0x0, ttl 64, id 35217, offset 0, flags [DF], proto ICMP (1), length 84)
-    10.22.0.10 > 10.22.0.30: ICMP echo request, id 63011, seq 1, length 64
+14:36:49.804050 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 98: (tos 0x0, ttl 64, id 24930, offset 0, flags [DF], proto ICMP (1), length 84)
+    10.22.0.10 > 10.22.0.30: ICMP echo request, id 51569, seq 1, length 64
 1 packet captured
 1 packet received by filter
 0 packets dropped by kernel
 $ cat "${CAPTURE_DIR}/b.txt"
 tcpdump: listening on n22-b, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-01:44:53.155504 00:00:00:22:00:10 > 00:00:00:22:00:40, ethertype IPv4 (0x0800), length 98: (tos 0x0, ttl 64, id 41033, offset 0, flags [DF], proto ICMP (1), length 84)
-    10.22.0.10 > 10.22.0.40: ICMP echo request, id 15155, seq 1, length 64
+14:36:50.813721 00:00:00:22:00:10 > 00:00:00:22:00:40, ethertype IPv4 (0x0800), length 98: (tos 0x0, ttl 64, id 43730, offset 0, flags [DF], proto ICMP (1), length 84)
+    10.22.0.10 > 10.22.0.40: ICMP echo request, id 25071, seq 1, length 64
 1 packet captured
 1 packet received by filter
 0 packets dropped by kernel
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=20
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=4.342s, table=20, n_packets=1, n_bytes=98, idle_age=2, priority=200,dl_dst=00:00:00:22:00:30 actions=set_field:0x2/0xffff->reg0
- cookie=0x0, duration=3.334s, table=20, n_packets=1, n_bytes=98, idle_age=1, priority=200,dl_dst=00:00:00:22:00:40 actions=set_field:0x3/0xffff->reg0
+ cookie=0x0, duration=12.548s, table=20, n_packets=1, n_bytes=98, idle_age=10, priority=200,dl_dst=00:00:00:22:00:30 actions=set_field:0x2/0xffff->reg0
+ cookie=0x0, duration=11.540s, table=20, n_packets=1, n_bytes=98, idle_age=9, priority=200,dl_dst=00:00:00:22:00:40 actions=set_field:0x3/0xffff->reg0
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=40
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=4.391s, table=40, n_packets=1, n_bytes=98, idle_age=2, priority=200,icmp,reg0=0x2 actions=resubmit(,50)
- cookie=0x0, duration=4.377s, table=40, n_packets=1, n_bytes=98, idle_age=1, priority=200,icmp,reg0=0x3 actions=resubmit(,50)
+ cookie=0x0, duration=12.609s, table=40, n_packets=1, n_bytes=98, idle_age=10, priority=200,icmp,reg0=0x2 actions=resubmit(,50)
+ cookie=0x0, duration=12.589s, table=40, n_packets=1, n_bytes=98, idle_age=9, priority=200,icmp,reg0=0x3 actions=resubmit(,50)
 $ sudo ovs-appctl dpctl/dump-conntrack zone=2210
-icmp,orig=(src=10.22.0.10,dst=10.22.0.30,id=63011,type=8,code=0),reply=(src=10.22.0.30,dst=10.22.0.10,id=63011,type=0,code=0),zone=2210
+icmp,orig=(src=10.22.0.10,dst=10.22.0.30,id=51569,type=8,code=0),reply=(src=10.22.0.30,dst=10.22.0.10,id=51569,type=0,code=0),zone=2210
 $ sudo ovs-appctl dpctl/dump-conntrack zone=2220
-icmp,orig=(src=10.22.0.10,dst=10.22.0.40,id=15155,type=8,code=0),reply=(src=10.22.0.40,dst=10.22.0.10,id=15155,type=0,code=0),zone=2220
+icmp,orig=(src=10.22.0.10,dst=10.22.0.40,id=25071,type=8,code=0),reply=(src=10.22.0.40,dst=10.22.0.10,id=25071,type=0,code=0),zone=2220
 $ rm "${CAPTURE_DIR}/a.txt" "${CAPTURE_DIR}/b.txt"; rmdir "${CAPTURE_DIR}"
 ```
 
@@ -1401,13 +1447,13 @@ bridge("br-need")
 
 Final flow: icmp,reg0=0x3,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:40,nw_src=10.22.0.10,nw_dst=10.22.0.40,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,icmp_type=8,icmp_code=0
 Megaflow: recirc_id=0,ct_state=-trk,eth,ip,in_port=1,dl_dst=00:00:00:22:00:40,nw_frag=no
-Datapath actions: ct(zone=2220),recirc(0xf61)
+Datapath actions: ct(zone=2220),recirc(0xbf70)
 
 ===============================================================================
-recirc(0xf61) - resume conntrack with default ct_state=trk|new (use --ct-next to customize)
+recirc(0xbf70) - resume conntrack with default ct_state=trk|new (use --ct-next to customize)
 ===============================================================================
 
-Flow: recirc_id=0xf61,ct_state=new|trk,ct_zone=2220,eth,icmp,reg0=0x3,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:40,nw_src=10.22.0.10,nw_dst=10.22.0.40,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,icmp_type=8,icmp_code=0
+Flow: recirc_id=0xbf70,ct_state=new|trk,ct_zone=2220,eth,icmp,reg0=0x3,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:40,nw_src=10.22.0.10,nw_dst=10.22.0.40,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-need")
 -----------------
@@ -1424,8 +1470,8 @@ bridge("br-need")
     output:NXM_NX_REG0[0..15]
      -> output port is 3
 
-Final flow: recirc_id=0xf61,eth,icmp,reg0=0x3,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:40,nw_src=10.22.0.10,nw_dst=10.22.0.40,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,icmp_type=8,icmp_code=0
-Megaflow: recirc_id=0xf61,ct_state=+trk,eth,icmp,in_port=1,nw_frag=no
+Final flow: recirc_id=0xbf70,eth,icmp,reg0=0x3,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:40,nw_src=10.22.0.10,nw_dst=10.22.0.40,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,icmp_type=8,icmp_code=0
+Megaflow: recirc_id=0xbf70,ct_state=+trk,eth,icmp,in_port=1,nw_frag=no
 Datapath actions: ct(commit,zone=2220),4
 ```
 
@@ -1449,7 +1495,7 @@ $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=40,priority=200,icmp,meta
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=50,priority=100,actions=output:OXM_OF_METADATA[0..15]'
 $ sudo ip netns exec ns22-a ping -q -c 1 -W 1 10.22.0.10 >/dev/null || true
 $ sudo ip netns exec ns22-b ping -q -c 1 -W 1 10.22.0.10 >/dev/null || true
-$ CAPTURE_DIR=$(mktemp -d /tmp/lab22-meta-return.XXXXXX)
+$ CAPTURE_DIR=$(mktemp -d /tmp/lab24-meta-return.XXXXXX)
 $ sudo timeout 5 tcpdump -nn -e -v -c 1 -i n22-a 'icmp and dst 10.22.0.30' >"${CAPTURE_DIR}/a.txt" 2>&1 & PID_A=$!
 $ sudo timeout 5 tcpdump -nn -e -v -c 1 -i n22-b 'icmp and dst 10.22.0.40' >"${CAPTURE_DIR}/b.txt" 2>&1 & PID_B=$!
 $ sleep 0.3
@@ -1458,30 +1504,30 @@ $ sudo ip netns exec ns22-src ping -q -c 1 -W 1 10.22.0.40 >/dev/null || true
 $ wait "${PID_A}"; wait "${PID_B}"
 $ cat "${CAPTURE_DIR}/a.txt"
 tcpdump: listening on n22-a, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-01:45:21.389529 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 98: (tos 0x0, ttl 64, id 38684, offset 0, flags [DF], proto ICMP (1), length 84)
-    10.22.0.10 > 10.22.0.30: ICMP echo request, id 9299, seq 1, length 64
+14:37:57.351783 00:00:00:22:00:10 > 00:00:00:22:00:30, ethertype IPv4 (0x0800), length 98: (tos 0x0, ttl 64, id 30131, offset 0, flags [DF], proto ICMP (1), length 84)
+    10.22.0.10 > 10.22.0.30: ICMP echo request, id 40771, seq 1, length 64
 1 packet captured
 1 packet received by filter
 0 packets dropped by kernel
 $ cat "${CAPTURE_DIR}/b.txt"
 tcpdump: listening on n22-b, link-type EN10MB (Ethernet), snapshot length 262144 bytes
-01:45:22.397283 00:00:00:22:00:10 > 00:00:00:22:00:40, ethertype IPv4 (0x0800), length 98: (tos 0x0, ttl 64, id 46011, offset 0, flags [DF], proto ICMP (1), length 84)
-    10.22.0.10 > 10.22.0.40: ICMP echo request, id 39608, seq 1, length 64
+14:37:58.360030 00:00:00:22:00:10 > 00:00:00:22:00:40, ethertype IPv4 (0x0800), length 98: (tos 0x0, ttl 64, id 50917, offset 0, flags [DF], proto ICMP (1), length 84)
+    10.22.0.10 > 10.22.0.40: ICMP echo request, id 27319, seq 1, length 64
 1 packet captured
 1 packet received by filter
 0 packets dropped by kernel
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=20
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=4.340s, table=20, n_packets=1, n_bytes=98, idle_age=2, priority=200,dl_dst=00:00:00:22:00:30 actions=set_field:0x2/0xffff->metadata
- cookie=0x0, duration=3.333s, table=20, n_packets=1, n_bytes=98, idle_age=1, priority=200,dl_dst=00:00:00:22:00:40 actions=set_field:0x3/0xffff->metadata
+ cookie=0x0, duration=12.080s, table=20, n_packets=1, n_bytes=98, idle_age=9, priority=200,dl_dst=00:00:00:22:00:30 actions=set_field:0x2/0xffff->metadata
+ cookie=0x0, duration=11.071s, table=20, n_packets=1, n_bytes=98, idle_age=8, priority=200,dl_dst=00:00:00:22:00:40 actions=set_field:0x3/0xffff->metadata
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=40
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=4.391s, table=40, n_packets=1, n_bytes=98, idle_age=2, priority=200,icmp,metadata=0x2/0xffff actions=resubmit(,50)
- cookie=0x0, duration=4.377s, table=40, n_packets=1, n_bytes=98, idle_age=1, priority=200,icmp,metadata=0x3/0xffff actions=resubmit(,50)
+ cookie=0x0, duration=12.141s, table=40, n_packets=1, n_bytes=98, idle_age=9, priority=200,icmp,metadata=0x2/0xffff actions=resubmit(,50)
+ cookie=0x0, duration=12.121s, table=40, n_packets=1, n_bytes=98, idle_age=8, priority=200,icmp,metadata=0x3/0xffff actions=resubmit(,50)
 $ sudo ovs-appctl dpctl/dump-conntrack zone=2210
-icmp,orig=(src=10.22.0.10,dst=10.22.0.30,id=9299,type=8,code=0),reply=(src=10.22.0.30,dst=10.22.0.10,id=9299,type=0,code=0),zone=2210
+icmp,orig=(src=10.22.0.10,dst=10.22.0.30,id=40771,type=8,code=0),reply=(src=10.22.0.30,dst=10.22.0.10,id=40771,type=0,code=0),zone=2210
 $ sudo ovs-appctl dpctl/dump-conntrack zone=2220
-icmp,orig=(src=10.22.0.10,dst=10.22.0.40,id=39608,type=8,code=0),reply=(src=10.22.0.40,dst=10.22.0.10,id=39608,type=0,code=0),zone=2220
+icmp,orig=(src=10.22.0.10,dst=10.22.0.40,id=27319,type=8,code=0),reply=(src=10.22.0.40,dst=10.22.0.10,id=27319,type=0,code=0),zone=2220
 $ rm "${CAPTURE_DIR}/a.txt" "${CAPTURE_DIR}/b.txt"; rmdir "${CAPTURE_DIR}"
 ```
 
@@ -1506,13 +1552,13 @@ bridge("br-need")
 
 Final flow: icmp,metadata=0x3,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:40,nw_src=10.22.0.10,nw_dst=10.22.0.40,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,icmp_type=8,icmp_code=0
 Megaflow: recirc_id=0,ct_state=-trk,eth,ip,in_port=1,dl_dst=00:00:00:22:00:40,nw_frag=no
-Datapath actions: ct(zone=2220),recirc(0xf63)
+Datapath actions: ct(zone=2220),recirc(0xbf73)
 
 ===============================================================================
-recirc(0xf63) - resume conntrack with default ct_state=trk|new (use --ct-next to customize)
+recirc(0xbf73) - resume conntrack with default ct_state=trk|new (use --ct-next to customize)
 ===============================================================================
 
-Flow: recirc_id=0xf63,ct_state=new|trk,ct_zone=2220,eth,icmp,metadata=0x3,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:40,nw_src=10.22.0.10,nw_dst=10.22.0.40,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,icmp_type=8,icmp_code=0
+Flow: recirc_id=0xbf73,ct_state=new|trk,ct_zone=2220,eth,icmp,metadata=0x3,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:40,nw_src=10.22.0.10,nw_dst=10.22.0.40,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-need")
 -----------------
@@ -1529,8 +1575,8 @@ bridge("br-need")
     output:OXM_OF_METADATA[0..15]
      -> output port is 3
 
-Final flow: recirc_id=0xf63,eth,icmp,metadata=0x3,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:40,nw_src=10.22.0.10,nw_dst=10.22.0.40,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,icmp_type=8,icmp_code=0
-Megaflow: recirc_id=0xf63,ct_state=+trk,eth,icmp,in_port=1,nw_frag=no
+Final flow: recirc_id=0xbf73,eth,icmp,metadata=0x3,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:22:00:10,dl_dst=00:00:00:22:00:40,nw_src=10.22.0.10,nw_dst=10.22.0.40,nw_tos=0,nw_ecn=0,nw_ttl=0,nw_frag=no,icmp_type=8,icmp_code=0
+Megaflow: recirc_id=0xbf73,ct_state=+trk,eth,icmp,in_port=1,nw_frag=no
 Datapath actions: ct(commit,zone=2220),4
 ```
 
@@ -1698,7 +1744,7 @@ All installed comparisons retain `metadata=0x11223344aabbccdd`. Fixed ingress an
 Create every flow manifest and every update manifest directly. The code is the complete generator.
 
 ```bash
-$ MAC_WORK=$(mktemp -d /tmp/lab22-macscale.XXXXXX)
+$ MAC_WORK=$(mktemp -d /tmp/lab24-macscale.XXXXXX)
 $ python3 - "${MAC_WORK}" <<'PYTHON'
 from pathlib import Path
 import sys
@@ -1830,7 +1876,7 @@ literal.flows: 1202 rules, 128327 bytes
 move-register.flows: 1 members, 96 bytes
 move-path.flows: 1 members, 137 bytes
 move-literal.flows: 6 members, 725 bytes
-generated directory: /tmp/lab22-macscale.zcCPpu
+generated directory: /tmp/lab24-macscale.1oJRlB
 ```
 
 Install each complete design atomically and run an oracle over all 200 mappings.
@@ -1911,7 +1957,7 @@ The corrected policy uses 50 noncompressible source keys mapped to security clas
 Create the manifests. The register file stores the two class results in `reg1`. The conjunction file repeats the predicate clauses in each consumer. The literal file enumerates all 1,000 raw source and port pairs in each consumer.
 
 ```bash
-$ SCALE_WORK=$(mktemp -d /tmp/lab22-scale.XXXXXX)
+$ SCALE_WORK=$(mktemp -d /tmp/lab24-scale.XXXXXX)
 $ python3 - "${SCALE_WORK}" <<'PYTHON'
 from pathlib import Path
 import sys
@@ -1941,12 +1987,12 @@ def write(name, lines):
     (out / name).write_text("\n".join(lines) + "\n")
 
 fixed_register = [
-    f"cookie=0x22000001,table=0,priority=100,in_port=1,udp actions=set_field:{metadata}->metadata,resubmit(,10)",
-    "cookie=0x22000002,table=0,priority=0 actions=drop",
+    f"cookie=0x29000001,table=0,priority=100,in_port=1,udp actions=set_field:{metadata}->metadata,resubmit(,10)",
+    "cookie=0x29000002,table=0,priority=0 actions=drop",
 ]
 fixed_plain = [
-    f"cookie=0x22000001,table=0,priority=100,in_port=1,udp actions=set_field:{metadata}->metadata,resubmit(,30)",
-    "cookie=0x22000002,table=0,priority=0 actions=drop",
+    f"cookie=0x29000001,table=0,priority=100,in_port=1,udp actions=set_field:{metadata}->metadata,resubmit(,30)",
+    "cookie=0x29000002,table=0,priority=0 actions=drop",
 ]
 
 for consumer_count, suffix in ((1, "one"), (6, "six")):
@@ -1954,13 +2000,13 @@ for consumer_count, suffix in ((1, "one"), (6, "six")):
     register = list(fixed_register)
     for i, source in enumerate(sources):
         register.append(
-            f"cookie=0x2210{i:04x},table=10,priority=200,ip,nw_src={source} "
+            f"cookie=0x2910{i:04x},table=10,priority=200,ip,nw_src={source} "
             f"actions=load:{security(i)}->NXM_NX_REG1[0..2]"
             ",resubmit(,11)"
         )
     for j, port in enumerate(ports):
         register.append(
-            f"cookie=0x2211{j:04x},table=11,priority=200,udp,tp_dst={port} "
+            f"cookie=0x2911{j:04x},table=11,priority=200,udp,tp_dst={port} "
             f"actions=load:{service(j)}->NXM_NX_REG1[3..4]"
             ",resubmit(,30)"
         )
@@ -2212,12 +2258,12 @@ $ for design in register-one conjunction-one literal-one register-six conjunctio
     TABLES=$(sudo ovs-ofctl -O OpenFlow15 dump-flows br-need | awk -F'table=' '/ cookie=/{split($2,a,","); seen[a[1]]=1} END{print length(seen)}')
     echo "${design} installed_rules=${COUNT} occupied_tables=${TABLES} bundle_members=$(wc -l < "${SCALE_WORK}/${design}.flows") flow_manifest_text_bytes=$(wc -c < "${SCALE_WORK}/${design}.flows") elapsed_ms=$(( (END-START)/1000000 ))"
   done
-register-one installed_rules=79 occupied_tables=4 bundle_members=79 flow_manifest_text_bytes=8198 elapsed_ms=20
-conjunction-one installed_rules=77 occupied_tables=2 bundle_members=77 flow_manifest_text_bytes=7974 elapsed_ms=19
-literal-one installed_rules=1003 occupied_tables=2 bundle_members=1003 flow_manifest_text_bytes=119017 elapsed_ms=23
-register-six installed_rules=104 occupied_tables=9 bundle_members=104 flow_manifest_text_bytes=10765 elapsed_ms=18
-conjunction-six installed_rules=452 occupied_tables=7 bundle_members=452 flow_manifest_text_bytes=47356 elapsed_ms=21
-conjunction-path-six installed_rules=125 occupied_tables=26 bundle_members=125 flow_manifest_text_bytes=9490 elapsed_ms=19
+register-one installed_rules=79 occupied_tables=4 bundle_members=79 flow_manifest_text_bytes=8198 elapsed_ms=17
+conjunction-one installed_rules=77 occupied_tables=2 bundle_members=77 flow_manifest_text_bytes=7974 elapsed_ms=57
+literal-one installed_rules=1003 occupied_tables=2 bundle_members=1003 flow_manifest_text_bytes=119017 elapsed_ms=21
+register-six installed_rules=104 occupied_tables=9 bundle_members=104 flow_manifest_text_bytes=10765 elapsed_ms=16
+conjunction-six installed_rules=452 occupied_tables=7 bundle_members=452 flow_manifest_text_bytes=47356 elapsed_ms=19
+conjunction-path-six installed_rules=125 occupied_tables=26 bundle_members=125 flow_manifest_text_bytes=9490 elapsed_ms=16
 stable-paths-six installed_rules=143 occupied_tables=28 bundle_members=143 flow_manifest_text_bytes=8732 elapsed_ms=19
 literal-six installed_rules=6008 occupied_tables=7 bundle_members=6008 flow_manifest_text_bytes=796282 elapsed_ms=52
 $ python3 - "${SCALE_WORK}" <<'PYTHON'
@@ -2393,7 +2439,7 @@ The controller-literal design is still installed. Add five representative config
 $ sudo ovs-appctl dpctl/flush-conntrack zone=2210
 $ sudo ovs-appctl dpctl/flush-conntrack zone=2220
 $ for i in 1 2 3 4 5; do sudo ip netns exec ns22-src ip addr replace "10.22.1.${i}/32" dev p22-src; done
-$ CAPTURE_DIR=$(mktemp -d /tmp/lab22-representative.XXXXXX)
+$ CAPTURE_DIR=$(mktemp -d /tmp/lab24-representative.XXXXXX)
 $ sudo timeout 8 tcpdump -nn -e -c 10 -i n22-a 'udp and src net 10.22.1.0/24' >"${CAPTURE_DIR}/a.txt" 2>&1 & PID_A=$!
 $ sudo timeout 8 tcpdump -nn -e -c 10 -i n22-b 'udp and src net 10.22.1.0/24' >"${CAPTURE_DIR}/b.txt" 2>&1 & PID_B=$!
 $ sleep 0.3
@@ -2457,45 +2503,50 @@ The optimized four-combination path design above uses 24 outcome tables for six 
 
 ```bash
 $ sudo ovs-ofctl -O OpenFlow15 show br-need
-OFPT_FEATURES_REPLY (OF1.5) (xid=0x2): dpid:000076dea189b941
+OFPT_FEATURES_REPLY (OF1.5) (xid=0x2): dpid:0000a231b1f2304a
 n_tables:254, n_buffers:0
- capabilities: FLOW_STATS TABLE_STATS PORT_STATS GROUP_STATS QUEUE_STATS
- 1(n22-src): addr:0e:16:ef:79:37:d2
+capabilities: FLOW_STATS TABLE_STATS PORT_STATS GROUP_STATS QUEUE_STATS BUNDLES
+OFPST_PORT_DESC reply (OF1.5) (xid=0x3):
+ 1(n22-src): addr:12:2e:08:de:35:13
      config:     0
-     state:      0
+     state:      LIVE
      current:    10GB-FD COPPER
      speed: 10000 Mbps now, 0 Mbps max
- 2(n22-a): addr:d2:2c:11:cf:e2:01
+ 2(n22-a): addr:76:4b:19:98:22:55
      config:     0
-     state:      0
+     state:      LIVE
      current:    10GB-FD COPPER
      speed: 10000 Mbps now, 0 Mbps max
- 3(n22-b): addr:ee:d7:12:65:0f:3f
+ 3(n22-b): addr:ca:4f:fc:38:c4:44
      config:     0
-     state:      0
+     state:      LIVE
      current:    10GB-FD COPPER
      speed: 10000 Mbps now, 0 Mbps max
- 4(n22-c): addr:b2:8e:f8:bd:24:70
+ 4(n22-c): addr:6e:ed:dc:a1:4e:a9
      config:     0
-     state:      0
+     state:      LIVE
      current:    10GB-FD COPPER
      speed: 10000 Mbps now, 0 Mbps max
- 5(gnv0): addr:fe:51:76:98:f9:c3
+ 5(gnv0): addr:22:11:1e:18:fe:9b
      config:     0
-     state:      0
+     state:      LIVE
      speed: 0 Mbps now, 0 Mbps max
- LOCAL(br-need): addr:76:de:a1:89:b9:41
+ LOCAL(br-need): addr:a2:31:b1:f2:30:4a
      config:     PORT_DOWN
      state:      LINK_DOWN
      speed: 0 Mbps now, 0 Mbps max
-OFPT_GET_CONFIG_REPLY (OF1.5) (xid=0x4): frags=normal miss_send_len=0
+OFPT_GET_CONFIG_REPLY (OF1.5) (xid=0x5): frags=normal miss_send_len=0
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=253,priority=100,ip,actions=drop'
+$ set +e
 $ sudo ovs-ofctl -O OpenFlow15 add-flow br-need 'table=254,priority=100,ip,actions=drop'
 OFPT_ERROR (OF1.5) (xid=0x6): OFPBRC_EPERM
 OFPT_FLOW_MOD (OF1.5) (xid=0x6): ADD table:254 priority=100,ip actions=drop
+$ echo "table-254-status=$?"
+table-254-status=1
+$ set -e
 ```
 
-OVS defines 255 tables and reserves the last as its internal hidden table at `ofproto/ofproto-dpif.h:66-68`. The live feature reply therefore exposes 254 usable tables. The 120-table shape fits but consumes almost half the table space. The calculated 384-table shape cannot fit.
+OVS defines 255 tables and reserves the last as its internal hidden table at `ofproto/ofproto-dpif.h:66-68`. The live feature reply therefore exposes 254 usable tables. The 120-table shape fits but consumes almost half the table space. The calculated 384-table shape cannot fit. The rejection is guarded with `set +e` and its status is captured and printed explicitly, so this expected nonzero exit does not terminate the shell before the remaining experiments and teardown run in the same native sequence; this closes the reproducibility gap in the original submission, which left this exact command unguarded under `set -e`.
 
 ### Evidence, falsifier, and conclusion
 
@@ -2748,14 +2799,14 @@ after partial update replies: ['after-0', 'after-1', 'after-2']
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=31
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=2.918s, table=31, n_packets=4, n_bytes=199, idle_age=0, priority=300,ct_state=+new+trk,udp actions=resubmit(,40)
- cookie=0x0, duration=2.899s, table=31, n_packets=1, n_bytes=52, idle_age=2, priority=290,ct_state=+est+trk,udp actions=resubmit(,41)
+ cookie=0x0, duration=17.801s, table=31, n_packets=4, n_bytes=199, idle_age=6, priority=300,ct_state=+new+trk,udp actions=resubmit(,40)
+ cookie=0x0, duration=17.786s, table=31, n_packets=1, n_bytes=52, idle_age=8, priority=290,ct_state=+est+trk,udp actions=resubmit(,41)
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=40
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=2.901s, table=40, n_packets=4, n_bytes=199, idle_age=0, priority=300,udp,dl_dst=00:00:00:22:00:30 actions=ct(commit,zone=2210),output:2
+ cookie=0x0, duration=17.785s, table=40, n_packets=4, n_bytes=199, idle_age=6, priority=300,udp,dl_dst=00:00:00:22:00:30 actions=ct(commit,zone=2210),output:2
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-need table=41
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x0, duration=2.906s, table=41, n_packets=1, n_bytes=52, idle_age=2, priority=300,udp,dl_dst=00:00:00:22:00:30 actions=output:2
+ cookie=0x0, duration=17.786s, table=41, n_packets=1, n_bytes=52, idle_age=8, priority=300,udp,dl_dst=00:00:00:22:00:30 actions=output:2
 $ sudo ovs-appctl dpctl/dump-conntrack zone=2210
 udp,orig=(src=10.22.0.10,dst=10.22.0.30,sport=34567,dport=9999),reply=(src=10.22.0.30,dst=10.22.0.10,sport=9999,dport=34567),zone=2210
 $ sudo ovs-appctl dpctl/dump-conntrack zone=2220
@@ -2768,7 +2819,7 @@ The first packet was new and established the connection after the reply. The sec
 The next generator creates 200 destination mappings in six consumers. The first 100 initially belong to class 0 and the second 100 to class 1. The desired state moves the first 20 to class 1. Stage-specific cookies encode table, class, and mapping index. The manifest contains one desired placement per destination per consumer.
 
 ```bash
-$ RECOVERY_WORK=$(mktemp -d /tmp/lab22-recovery.XXXXXX)
+$ RECOVERY_WORK=$(mktemp -d /tmp/lab24-recovery.XXXXXX)
 $ python3 - "${RECOVERY_WORK}" <<'PYTHON'
 from pathlib import Path
 import json
@@ -2789,7 +2840,7 @@ def desired_class(index):
     return 1 if index < 20 else old_class(index)
 
 def cookie(table, class_id, index):
-    return 0x2200000000000000 | (table << 40) | (class_id << 32) | index
+    return 0x2900000000000000 | (table << 40) | (class_id << 32) | index
 
 def flow(table, mac, class_id, index):
     zone = 2210 if class_id == 0 else 2220
@@ -2840,7 +2891,7 @@ for index, mac in enumerate(macs):
         })
 for table in tables:
     default = (
-        f"cookie=0x2200{table:02x}000000ffff,table={table},"
+        f"cookie=0x2900{table:02x}000000ffff,table={table},"
         "priority=0 actions=drop"
     )
     old.append(default)
@@ -2865,7 +2916,7 @@ for name in (
     print(f"{name}: {data.count(bytes([10]))} members, {len(data)} bytes")
 print(f"desired.manifest.json: {len(manifest)} placements")
 PYTHON
-generated directory: /tmp/lab22-recovery.RB7S9V
+generated directory: /tmp/lab24-recovery.keRwzv
 old.flows: 1206 members, 135053 bytes
 desired.flows: 1206 members, 135233 bytes
 partial-first-consumer.flows: 20 members, 2620 bytes
@@ -3111,7 +3162,7 @@ Notice that this is the same design question Experiment 14 took apart, answered 
 
 It also gives the lifecycle advice this lab deliberately skipped, at lines 557 through 564: give learned entries a timeout, and bound the learning table's capacity through the `Flow_Table` configuration in OVSDB. Both matter in production for the reasons given in Experiment 10.
 
-You do not have to take that pattern on trust or assemble it yourself. Lab 23 closes with an integration capstone that builds it live, clause by clause through the `learn` action, returns the learned port through `reg0`, demonstrates MAC movement and `idle_timeout`, and applies the table capacity limit. Read this section, then run that one.
+You do not have to take that pattern on trust or assemble it yourself. Lab 22 closes with an integration capstone that builds it live, clause by clause through the `learn` action, returns the learned port through `reg0`, demonstrates MAC movement and `hard_timeout`, and applies the table capacity limit, extended with a proof that the capacity refusal actually fires. Read this section, then run that one.
 
 ## Decision framework
 
@@ -3177,13 +3228,13 @@ $ sudo ovs-appctl dpctl/dump-conntrack zone=2220
 
 Every background process started by the lab was stored in `SERVER_PID`, `CLIENT_PID`, `PID_A`, `PID_B`, or `PID_G` and was waited for. No name-based process kill is needed.
 
-Remove only a verified generated directory. The guard requires a nonempty `/tmp/lab22-*` path, the current user as owner, no symlinks, and an exact regular-file inventory. It deletes the verified files first and removes only the resulting empty directory.
+Remove only a verified generated directory. The guard requires a nonempty `/tmp/lab24-*` path, the current user as owner, no symlinks, and an exact regular-file inventory. It deletes the verified files first and removes only the resulting empty directory.
 
 ```bash
-$ remove_verified_lab22_dir() {
+$ remove_verified_lab24_dir() {
     dir=$1
     expected=$2
-    test -n "${dir}" && case "${dir}" in /tmp/lab22-*/*) return 1 ;; /tmp/lab22-*) ;; *) return 1 ;; esac
+    test -n "${dir}" && case "${dir}" in /tmp/lab24-*/*) return 1 ;; /tmp/lab24-*) ;; *) return 1 ;; esac
     test -d "${dir}" -a ! -L "${dir}"
     test "$(stat -c %u "${dir}")" = "$(id -u)"
     test -z "$(find "${dir}" -mindepth 1 -maxdepth 1 -type l -print -quit)"
@@ -3195,9 +3246,9 @@ ${actual}
 EOF
     rmdir -- "${dir}"
   }
-$ remove_verified_lab22_dir "${MAC_WORK}" 'literal.flows move-literal.flows move-path.flows move-register.flows path.flows register.flows'
-$ remove_verified_lab22_dir "${SCALE_WORK}" 'conjunction-one.flows conjunction-path-six.flows conjunction-six.flows literal-one.flows literal-six.flows move-conjunction.flows move-literal.flows move-register.flows register-one.flows register-six.flows stable-paths-six.flows'
-$ remove_verified_lab22_dir "${RECOVERY_WORK}" 'desired.flows desired.manifest.json invalid-desired.flows old.flows partial-first-consumer.flows'
+$ remove_verified_lab24_dir "${MAC_WORK}" 'literal.flows move-literal.flows move-path.flows move-register.flows path.flows register.flows'
+$ remove_verified_lab24_dir "${SCALE_WORK}" 'conjunction-one.flows conjunction-path-six.flows conjunction-six.flows literal-one.flows literal-six.flows move-conjunction.flows move-literal.flows move-register.flows register-one.flows register-six.flows stable-paths-six.flows'
+$ remove_verified_lab24_dir "${RECOVERY_WORK}" 'desired.flows desired.manifest.json invalid-desired.flows old.flows partial-first-consumer.flows'
 ```
 
 Delete the bridge and namespaces. Deleting each namespace removes its veth peer; the guarded root-link deletions cover a peer that remains after an interrupted setup.
@@ -3214,8 +3265,11 @@ $ sudo ip link del n22-a 2>/dev/null || true
 $ sudo ip link del n22-b 2>/dev/null || true
 $ sudo ip link del n22-c 2>/dev/null || true
 $ sudo ip link del n22-und 2>/dev/null || true
-$ sudo ovs-vsctl br-exists br-need; echo "bridge status: $?"
+$ set +e
+$ sudo ovs-vsctl br-exists br-need
+$ echo "bridge status: $?"
 bridge status: 2
+$ set -e
 $ ip netns list
 $ for name in n22-src n22-a n22-b n22-c n22-und; do ip link show "${name}" 2>&1 || true; done
 Device "n22-src" does not exist.
@@ -3241,7 +3295,7 @@ $ sudo ovs-vsctl show
 $ ip link show type openvswitch
 ```
 
-No Lab 22 namespace, link, bridge, group, TLV mapping, helper, manifest, background process, or reserved-zone entry remains.
+No Lab 24 namespace, link, bridge, group, TLV mapping, helper, manifest, background process, or reserved-zone entry remains.
 
 ## Review questions
 

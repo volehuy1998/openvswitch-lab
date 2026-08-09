@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Instructor-only topology helper for Lab 22. Students type the individual
+# Instructor-only topology helper for Lab 24. Students type the individual
 # commands in LAB.md. This helper installs no experiment flows and creates no
 # traffic generators.
 
@@ -58,7 +58,7 @@ delete_link_if_present() {
 
     if link_exists "${name}" && ! ip link del "${name}" 2>/dev/null; then
         if link_exists "${name}"; then
-            echo "Could not remove Lab 22 interface ${name}." >&2
+            echo "Could not remove Lab 24 interface ${name}." >&2
             return 1
         fi
     fi
@@ -222,7 +222,7 @@ up() {
     local index
 
     assert_clean
-    trap 'echo "Setup failed; run down to remove only Lab 22 objects." >&2' ERR
+    trap 'echo "Setup failed; run down to remove only Lab 24 objects." >&2' ERR
     ovs-vsctl add-br "${BRIDGE}" -- set Bridge "${BRIDGE}" \
         fail_mode=secure "protocols=${OPENFLOW}" datapath_type=system
     for index in "${!NAMESPACES[@]}"; do
@@ -233,7 +233,7 @@ up() {
     pin_neighbours
     verify
     trap - ERR
-    echo "Lab 22 topology is up. No experiment flows were installed."
+    echo "Lab 24 topology is up. No experiment flows were installed."
 }
 
 flush_zone() {
@@ -273,7 +273,7 @@ down() {
         delete_link_if_present "${name}"
     done
     assert_clean
-    echo "Lab 22 topology, bridge-owned groups and TLV mappings, and reserved-zone entries are absent."
+    echo "Lab 24 topology, bridge-owned groups and TLV mappings, and reserved-zone entries are absent."
 }
 
 status() {

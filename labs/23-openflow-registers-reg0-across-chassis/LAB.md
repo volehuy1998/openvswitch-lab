@@ -1,4 +1,6 @@
-# Lab 24: Register lifetime across conntrack recirculation and a Geneve boundary
+# Lab 23: Register lifetime across conntrack recirculation and a Geneve boundary
+
+This lab is the second of a three-lab register curriculum. Lab 22 taught the register mechanism inside one pipeline and across one patch boundary. This lab carries that mechanism through two more boundaries, a conntrack recirculation and a Geneve tunnel to a second physical chassis, and Lab 24 then asks whether any of it was necessary in the first place.
 
 A numbered OpenFlow register is local pipeline state. Ordinary immediate actions and `resubmit` can preserve it, and a conntrack continuation can freeze and restore it. A plain Geneve output does not automatically serialize that value. If a remote pipeline needs the sender's classification, policy must explicitly encode selected information in a wire-visible field, such as a mapped Geneve option, or recompute the classification remotely.
 
@@ -6,26 +8,26 @@ This lab proves each part on two physical chassis. It also demonstrates the expl
 
 Run only on the two dedicated lab hosts. The commands create and delete bridges, interfaces, namespaces, datapath flows, Geneve mappings, and conntrack entries. Do not run them on a production OpenStack network node.
 
-Read Lab 23 first. This lab gives a concise recap, then concentrates on conntrack, Geneve, ODP representation, and distributed policy. Every terminal output in this document was captured on the testbed described below. Most of it comes from one end-to-end run with both chassis rebuilt, every experiment executed in order, teardown run, and both hosts verified empty afterward; where a capture came from a separate targeted re-run, the surrounding text says so rather than implying a single sitting. UUIDs, durations, idle ages, RTTs, ICMP identifiers, recirculation IDs, UFIDs, handler threads, timestamps, sequence numbers, and outer UDP source ports are dynamic sample values from that run.
+Read Lab 22 first. This lab gives a concise recap, then concentrates on conntrack, Geneve, ODP representation, and distributed policy. Every terminal output in this document was captured on the testbed described below. Most of it comes from one end-to-end run with both chassis rebuilt, every experiment executed in order, teardown run, and both hosts verified empty afterward; where a capture came from a separate targeted re-run, the surrounding text says so rather than implying a single sitting. UUIDs, durations, idle ages, RTTs, ICMP identifiers, recirculation IDs, UFIDs, handler threads, timestamps, sequence numbers, and outer UDP source ports are dynamic sample values from that run.
 
 ## Readiness check before you start
 
-This lab requires Labs 18 through 23, and it is the last of the three register labs. Lab 22 established why a surviving carrier is needed at all and which candidates can serve as one; Lab 23 established the register mechanism and its lifetime rules inside a single instance; this lab carries those rules across a conntrack recirculation and a tunnel, which is where the value stops surviving.
+This lab requires Labs 18 through 22, and it is the second of the three register labs. Lab 24 establishes why a surviving carrier is needed at all and which candidates can serve as one; Lab 22 established the register mechanism and its lifetime rules inside a single instance; this lab carries those rules across a conntrack recirculation and a tunnel, which is where the value stops surviving.
 
-Start with Lab 23, and be able to answer yes to the following. If not, work through Lab 23 first; this document does not repeat its foundational experiments.
+Start with Lab 22, and be able to answer yes to the following. If not, work through Lab 22 first; this document does not repeat its foundational experiments.
 
 - Can you explain why a fresh ordinary data-plane packet begins a pipeline traversal with every numbered register at zero?
 - Can you write a whole-register load, a subfield write, and a masked match, and explain why an exact match on a shared register is a latent bug?
 - Can you explain why a patch port between two bridges resets a register, and what "OVS clears state before entering the peer bridge, then restores the caller's state afterward" means?
 - Can you distinguish an OpenFlow rule counter from a cached datapath flow counter, and explain why running `revalidator/wait` before reading a counter matters?
 
-It also assumes the conntrack and tunnel ladder, which Lab 23 does not cover. Experiment 4 uses `ct(table=N)`, `--ct-next`, `+new`, `+est`, `+inv`, `commit`, and a recirculation, and Experiments 5 through 8 assume a working two-chassis Geneve overlay with per-chassis conntrack zones. If the following are not already familiar, work through those labs first rather than treating this one as self-contained:
+It also assumes the conntrack and tunnel ladder, which Lab 22 does not cover. Experiment 4 uses `ct(table=N)`, `--ct-next`, `+new`, `+est`, `+inv`, `commit`, and a recirculation, and Experiments 5 through 8 assume a working two-chassis Geneve overlay with per-chassis conntrack zones. If the following are not already familiar, work through those labs first rather than treating this one as self-contained:
 
 - Lab 18, conntrack fundamentals: what `ct()` does, and what `+new`, `+est`, `+trk`, and `+inv` mean in a match.
 - Lab 19, conntrack zones and how zone state differs from register state.
 - Lab 20, recirculation: what a `recirc_id` identifies and why a packet traverses the pipeline more than once.
 - Lab 21, two-chassis Geneve with distributed conntrack: the topology this lab reuses, and the underlay it depends on.
-- Lab 22, when registers are necessary: which carriers survive which boundaries, and why a carrier that works inside one pipeline is not automatically a carrier that crosses a tunnel. Experiment 6 here is the live measurement of a limit Lab 22 states as a design rule.
+- Lab 24, when registers are necessary: which carriers survive which boundaries, and why a carrier that works inside one pipeline is not automatically a carrier that crosses a tunnel. Experiment 6 here is the live measurement of a limit Lab 24 states as a design rule.
 
 The vocabulary table below defines the terms this document uses most, but a table of definitions is not a substitute for having run those labs. Experiment 4 in particular will read as a sequence of unexplained commands if conntrack states are new to you.
 
@@ -48,7 +50,7 @@ Think of `reg0[0]` as an internal classification bit. Chassis A can set it to me
 
 If the classification itself must cross, use an explicit wire representation. A mapped Geneve option plays a role similar to deliberately adding a field to an encapsulation contract that both ends have agreed to honor. Both endpoints must agree in advance on the option's class, type, length, and meaning; nothing about a register write makes that agreement happen automatically.
 
-This analogy, like the one in Lab 23, is deliberately narrow. Do not assume that whatever Cisco does with per-box internal state after a similar operation on a Cisco ASIC generalizes to what OVS does here. This lab establishes the OVS behavior directly, by source citation and by live two-chassis measurement.
+This analogy, like the one in Lab 22, is deliberately narrow. Do not assume that whatever Cisco does with per-box internal state after a similar operation on a Cisco ASIC generalizes to what OVS does here. This lab establishes the OVS behavior directly, by source citation and by live two-chassis measurement.
 
 ## Pinned model and source evidence
 
@@ -56,11 +58,11 @@ This document is pinned to OVS tag `v2.17.9`, commit `0bea06d9957e3966d94c48873c
 
 OVS 2.17.9 defines sixteen logical 32-bit numbered registers backed by host-order `uint32_t` slots in `struct flow`. The counts and backing are at `include/openvswitch/flow.h:33` and `include/openvswitch/flow.h:104`. The logical big-endian field declarations are at `include/openvswitch/meta-flow.h:985-1030`; conversion to and from host order is at `lib/meta-flow.c:796-798` and `lib/meta-flow.c:1555-1557`.
 
-The `reg`, `xreg`, and `xxreg` names are aliases over the same backing storage, not independent storage; their accessors are at `lib/flow.h:140-173`. The numbered fields are Nicira extensions. OpenFlow 1.5 standardized the 64-bit packet registers exposed as `xreg`; OVS's separate, earlier compatibility encoding of that same field under an OpenFlow 1.3 context, beginning with OVS 2.4, is a distinct version fact and must not be merged with the standardization date. Both facts sit together in the field description at `include/openvswitch/meta-flow.h:1033-1045`, where the comment names the OpenFlow 1.5 concept and the `OXM: OXM_OF_PKT_REG<N>(<N>) since OF1.3 and v2.4` line records the earlier encoding. Lab 23, Experiment 7, demonstrates this aliasing live.
+The `reg`, `xreg`, and `xxreg` names are aliases over the same backing storage, not independent storage; their accessors are at `lib/flow.h:140-173`. The numbered fields are Nicira extensions. OpenFlow 1.5 standardized the 64-bit packet registers exposed as `xreg`; OVS's separate, earlier compatibility encoding of that same field under an OpenFlow 1.3 context, beginning with OVS 2.4, is a distinct version fact and must not be merged with the standardization date. Both facts sit together in the field description at `include/openvswitch/meta-flow.h:1033-1056`, where the comment names the OpenFlow 1.5 concept and the `OXM: OXM_OF_PKT_REG<N>(<N>) since OF1.3 and v2.4` line records the earlier encoding. Lab 22, Experiment 7, demonstrates this aliasing live.
 
 A fresh ordinary data-plane ingress starts with zeroed working registers because `miniflow_expand()` clears the expanded flow, confirmed at `lib/flow.c:3447-3452`. Trace seeding, OpenFlow 1.5 packet-out metadata, and frozen continuations are exceptions to that fresh-ingress rule, not counterexamples to it. Packet-out register handling is at `lib/ofp-packet.c:1084-1091`.
 
-Keep four categories separate throughout this lab, refining the two-way "wire field versus register" split that is sufficient for Lab 23 but too coarse here:
+Keep four categories separate throughout this lab, refining the two-way "wire field versus register" split that is sufficient for Lab 22 but too coarse here:
 
 1. Packet bytes include the inner Ethernet and IPv4 frame and, on the underlay, the outer Ethernet, IPv4, UDP, Geneve base fields, VNI, and any configured Geneve options.
 2. OpenFlow-matchable pipeline state includes the numbered registers, the OpenFlow `metadata` field, ingress identity, decoded tunnel fields, `pkt_mark`, `actset_output`, and the conntrack fields once their prerequisites are satisfied. Grouping them together says one thing only: an OpenFlow rule can name them in a match, in the context where that is permitted. It says nothing about who owns them or who may write them, and those differ sharply from one field to the next.
@@ -68,14 +70,14 @@ Keep four categories separate throughout this lab, refining the two-way "wire fi
 
    The distinction that matters is therefore not visibility. It is that a numbered register has a representation at the OpenFlow layer only. There is no ODP key for it, which Experiment 9 proves against the datapath key enumeration, so a register's value must be resolved into concrete actions during translation and cannot be handed to the datapath to interpret later. Recirculation ID belongs in this category too, but from the other direction: it is generated by the datapath layer and has no field a controller writes.
 
-   Two things must stay outside this category, because neither is a field in either representation. Translation execution state, meaning the action set, the general-purpose stack, the group context, and the frozen continuation, is not something a table can match; Lab 23, Experiment 10, works through each of those four in turn. And the datapath representation as a whole is compiled output, not a second scratch namespace a controller writes into. Reading an ODP key as though it were an OpenFlow field you could have set is the mistake this four-way split exists to prevent.
+   Two things must stay outside this category, because neither is a field in either representation. Translation execution state, meaning the action set, the general-purpose stack, the group context, and the frozen continuation, is not something a table can match; Lab 22, Experiment 10, works through each of those four in turn. And the datapath representation as a whole is compiled output, not a second scratch namespace a controller writes into. Reading an ODP key as though it were an OpenFlow field you could have set is the mistake this four-way split exists to prevent.
 4. Persistent subsystem state includes conntrack entries, which are not carried as packet bytes at all and can outlive any single packet.
 
 The accurate implementation boundary is OpenFlow translation state versus datapath representation, not userspace versus kernel. ODP means Open vSwitch Datapath. The `system` datapath used in this lab is the Linux kernel implementation; OVS's userspace `dpif-netdev` implementation also consumes ODP-style keys and actions through the same DPIF abstraction, defined at `lib/dpif.h:18-41`, with the ODP name itself defined at `lib/odp-util.c:51-54`. Describing registers as "userspace-only" invites the wrong mental model, because it locates the register by which process happens to run the code, rather than by which stage of translation the register belongs to.
 
 ## Controller and fail-mode recap
 
-Lab 23 covers this in full; here is the compact form needed before this lab's bridges are created. If unset, OVS 2.17.9 defaults a bridge to standalone fail mode, confirmed at `vswitchd/bridge.c:3998-4001`. With no controller and standalone mode, OVS installs a visible priority-0 `NORMAL` catch-all rule, confirmed at `ofproto/connmgr.c:1880-1897`, which makes the bridge behave like an ordinary learning switch and would contaminate every experiment in this lab with unauthorized forwarding. With no controller and secure mode, no such fallback exists; only the rules this document installs can forward anything. Both bridges in this lab are therefore created with `fail_mode=secure` in the same OVSDB transaction as `add-br`, exactly as Lab 23 does, and for the same reason: a separate later command would leave a window where the bridge is standalone.
+Lab 22 covers this in full; here is the compact form needed before this lab's bridges are created. If unset, OVS 2.17.9 defaults a bridge to standalone fail mode, confirmed at `vswitchd/bridge.c:3998-4001`. With no controller and standalone mode, OVS installs a visible priority-0 `NORMAL` catch-all rule, confirmed at `ofproto/connmgr.c:1880-1897`, which makes the bridge behave like an ordinary learning switch and would contaminate every experiment in this lab with unauthorized forwarding. With no controller and secure mode, no such fallback exists; only the rules this document installs can forward anything. Both bridges in this lab are therefore created with `fail_mode=secure` in the same OVSDB transaction as `add-br`, exactly as Lab 22 does, and for the same reason: a separate later command would leave a window where the bridge is standalone.
 
 | Primary controller state | Fail mode | Expected behavior in OVS 2.17.9 |
 |---|---|---|
@@ -160,7 +162,7 @@ Device "a-ns" does not exist.
 $ ip link show dev gnv0
 Device "gnv0" does not exist.
 $ sudo ovs-vsctl --data=bare --no-heading --columns=name find Interface name=gnv0
-$ test ! -e /tmp/lab24_vlog_state -a ! -e /tmp/lab24_keys.txt -a ! -e /tmp/lab24_log_A.raw -a ! -e /tmp/lab24_log_B.raw -a ! -e /tmp/lab24_log_mark; echo $?
+$ test ! -e /tmp/lab23_vlog_state -a ! -e /tmp/lab23_keys.txt -a ! -e /tmp/lab23_log_A.raw -a ! -e /tmp/lab23_log_B.raw -a ! -e /tmp/lab23_log_mark; echo $?
 0
 ```
 
@@ -177,7 +179,7 @@ Device "b-ns" does not exist.
 $ ip link show dev gnv0
 Device "gnv0" does not exist.
 $ sudo ovs-vsctl --data=bare --no-heading --columns=name find Interface name=gnv0
-$ test ! -e /tmp/lab24_vlog_state -a ! -e /tmp/lab24_keys.txt -a ! -e /tmp/lab24_log_A.raw -a ! -e /tmp/lab24_log_B.raw -a ! -e /tmp/lab24_log_mark; echo $?
+$ test ! -e /tmp/lab23_vlog_state -a ! -e /tmp/lab23_keys.txt -a ! -e /tmp/lab23_log_A.raw -a ! -e /tmp/lab23_log_B.raw -a ! -e /tmp/lab23_log_mark; echo $?
 0
 ```
 
@@ -303,12 +305,12 @@ ofproto_dpif_xlate   OFF        ERR       INFO
 Save the exact file levels and the dpif rate-limit state, so teardown restores them precisely rather than assuming a default:
 
 ```bash
-$ sudo ovs-appctl vlog/list | awk '$1=="ofproto_dpif_upcall" || $1=="ofproto_dpif_xlate" || $1=="dpif" {print $1 "=" $4} $1=="dpif" {rate=($0 ~ /rate limiting disabled/) ? "disabled" : "enabled"} END {print "dpif_rate_limit=" rate}' | sudo tee /tmp/lab24_vlog_state
+$ sudo ovs-appctl vlog/list | awk '$1=="ofproto_dpif_upcall" || $1=="ofproto_dpif_xlate" || $1=="dpif" {print $1 "=" $4} $1=="dpif" {rate=($0 ~ /rate limiting disabled/) ? "disabled" : "enabled"} END {print "dpif_rate_limit=" rate}' | sudo tee /tmp/lab23_vlog_state
 dpif=INFO
 ofproto_dpif_upcall=INFO
 ofproto_dpif_xlate=INFO
 dpif_rate_limit=enabled
-$ sudo chmod 600 /tmp/lab24_vlog_state
+$ sudo chmod 600 /tmp/lab23_vlog_state
 ```
 
 DEBUG logging is not enabled yet. It is turned on only immediately before Experiment 10, the one experiment that needs it, and restored immediately afterward at teardown; there is no reason to carry the extra log volume and rate-limit change through eight unrelated experiments first.
@@ -466,7 +468,7 @@ Megaflow: recirc_id=0,eth,ip,in_port=1,nw_ecn=0,nw_frag=no
 Datapath actions: set(tunnel(tun_id=0x2a,dst=10.99.99.249,ttl=64,tp_dst=6081,flags(df|key))),3
 ```
 
-OpenFlow 1.5 canonicalized `load` to `set_field`, exactly as Lab 23 explained. The final translation state has `reg0=1`; the megaflow and final datapath action have no direct numbered-register field at all. The concrete action carries VNI `0x2a`, that is, decimal 42, destination 10.99.99.249, UDP destination 6081, and datapath output 3.
+OpenFlow 1.5 canonicalized `load` to `set_field`, exactly as Lab 22 explained. The final translation state has `reg0=1`; the megaflow and final datapath action have no direct numbered-register field at all. The concrete action carries VNI `0x2a`, that is, decimal 42, destination 10.99.99.249, UDP destination 6081, and datapath output 3.
 
 Evidence type: complete `ofproto/trace` simulation. A table-10 miss, a final register value other than 1, or absence of the full tunnel datapath action would disprove the prediction.
 
@@ -478,7 +480,7 @@ Prediction: bits 0 and 1 plus value 5 in bits 4 through 7 produce `0x53`.
 
 State walk: three immediate writes update nonconflicting slices of the same logical field; table 10 compares the completed scalar; translation then emits the configured tunnel action.
 
-Maskability governs matches. Writable subfields and action semantics govern these partial writes; Lab 23, Experiment 2 and Experiment 3, establishes why these are two separate capabilities rather than one.
+Maskability governs matches. Writable subfields and action semantics govern these partial writes; Lab 22, Experiment 2 and Experiment 3, establishes why these are two separate capabilities rather than one.
 
 ```bash
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-int
@@ -548,7 +550,7 @@ Megaflow: recirc_id=0,eth,ip,in_port=1,nw_ecn=0,nw_frag=no
 Datapath actions: set(tunnel(tun_id=0x2a,dst=10.99.99.249,ttl=64,tp_dst=6081,flags(df|key))),3
 ```
 
-The shared flag uses masked matches from its very first use in this lab, unlike Lab 23's Experiment 3, which deliberately starts with an exact match to demonstrate the trap before introducing the masked form. Here the masked form is used immediately, because the trap has already been taught. OVS masks use 1 for compare and 0 for ignore, the opposite of Cisco ACL wildcard polarity, documented at `lib/meta-flow.xml:743-756`.
+The shared flag uses masked matches from its very first use in this lab, unlike Lab 22's Experiment 3, which deliberately starts with an exact match to demonstrate the trap before introducing the masked form. Here the masked form is used immediately, because the trap has already been taught. OVS masks use 1 for compare and 0 for ignore, the opposite of Cisco ACL wildcard polarity, documented at `lib/meta-flow.xml:743-756`.
 
 Evidence type: complete local-ingress `ofproto/trace` simulation. Failure to select the set-bit rule, or absence of the tunnel datapath action, would disprove the demonstrated half; Experiment 5 supplies live evidence for the tunnel-ingress clear-bit half using real cross-chassis traffic.
 
@@ -595,13 +597,13 @@ bridge("br-int")
 
 Final flow: icmp,reg0=0x1,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 Megaflow: recirc_id=0,ct_state=-trk,eth,ip,in_port=1,nw_frag=no
-Datapath actions: ct(zone=1001),recirc(0x9)
+Datapath actions: ct(zone=1001),recirc(0x26)
 
 ===============================================================================
-recirc(0x9) - resume conntrack with ct_state=new|trk
+recirc(0x26) - resume conntrack with ct_state=new|trk
 ===============================================================================
 
-Flow: recirc_id=0x9,ct_state=new|trk,ct_zone=1001,eth,icmp,reg0=0x1,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
+Flow: recirc_id=0x26,ct_state=new|trk,ct_zone=1001,eth,icmp,reg0=0x1,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
 
 bridge("br-int")
 ----------------
@@ -616,12 +618,12 @@ bridge("br-int")
     output:10
      -> output to kernel tunnel
 
-Final flow: recirc_id=0x9,eth,icmp,reg0=0x1,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
-Megaflow: recirc_id=0x9,ct_state=+new-est+trk,eth,ip,in_port=1,dl_dst=00:00:00:00:00:0b,nw_ecn=0,nw_frag=no
+Final flow: recirc_id=0x26,eth,icmp,reg0=0x1,in_port=1,vlan_tci=0x0000,dl_src=00:00:00:00:00:0a,dl_dst=00:00:00:00:00:0b,nw_src=10.0.0.10,nw_dst=10.0.0.20,nw_tos=0,nw_ecn=0,nw_ttl=64,nw_frag=no,icmp_type=8,icmp_code=0
+Megaflow: recirc_id=0x26,ct_state=+new-est+trk,eth,ip,in_port=1,dl_dst=00:00:00:00:00:0b,nw_ecn=0,nw_frag=no
 Datapath actions: ct(commit,zone=1001),set(tunnel(tun_id=0x2a,dst=10.99.99.249,ttl=64,tp_dst=6081,flags(df|key))),3
 ```
 
-Read the two sections as one story. The original pass reaches table 10, matches the untracked rule, and forks: `ct(zone=1001)` sends a clone toward conntrack processing while this pass ends in a drop, because the original packet's job was only to trigger that fork. The second section, headed `recirc(0x9)`, is the resumed pass: it begins already carrying `ct_state=new|trk` and, critically, still carrying `reg0=0x1`, exactly as it held before the fork. `thaw` is OVS's own word in this trace for the restoration step: table 20 in the resumed pass reads that thawed `reg0=0x1` alongside the new conntrack state and selects the local-new commit rule.
+Read the two sections as one story. The original pass reaches table 10, matches the untracked rule, and forks: `ct(zone=1001)` sends a clone toward conntrack processing while this pass ends in a drop, because the original packet's job was only to trigger that fork. The second section, headed `recirc(0x26)`, is the resumed pass: it begins already carrying `ct_state=new|trk` and, critically, still carrying `reg0=0x1`, exactly as it held before the fork. `thaw` is OVS's own word in this trace for the restoration step: table 20 in the resumed pass reads that thawed `reg0=0x1` alongside the new conntrack state and selects the local-new commit rule.
 
 `recirc_id` is allocated at runtime; treat the exact value as dynamic, and treat only zero versus nonzero as the useful distinction between an original pass and a resumed one. Do not generalize this freeze-and-thaw behavior to every spelling of `ct()`: the inline `ct(commit,zone=1001)` executed inside the resumed pass has no continuation table of its own and creates no further trace section, because it does not fork off a second pass, it commits and continues in the same pass.
 
@@ -687,12 +689,12 @@ $ sudo ip netns exec ns-a ip neigh show dev a-ns
 10.0.0.20 lladdr 00:00:00:00:00:0b PERMANENT
 $ sudo ip netns exec ns-a ping -c 2 -W 1 10.0.0.20
 PING 10.0.0.20 (10.0.0.20) 56(84) bytes of data.
-64 bytes from 10.0.0.20: icmp_seq=1 ttl=64 time=1.08 ms
-64 bytes from 10.0.0.20: icmp_seq=2 ttl=64 time=0.422 ms
+64 bytes from 10.0.0.20: icmp_seq=1 ttl=64 time=1.53 ms
+64 bytes from 10.0.0.20: icmp_seq=2 ttl=64 time=0.315 ms
 
 --- 10.0.0.20 ping statistics ---
-2 packets transmitted, 2 received, 0% packet loss, time 1001ms
-rtt min/avg/max/mdev = 0.422/0.750/1.079/0.328 ms
+2 packets transmitted, 2 received, 0% packet loss, time 1002ms
+rtt min/avg/max/mdev = 0.315/0.923/1.531/0.608 ms
 ```
 
 Both chassis, synchronized:
@@ -701,9 +703,9 @@ Both chassis, synchronized:
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-int table=10
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x23050004, duration=11.038s, table=10, n_packets=2, n_bytes=196, idle_age=0, priority=100,ip,reg0=0x1/0x1 actions=resubmit(,20)
- cookie=0x23050005, duration=11.038s, table=10, n_packets=2, n_bytes=196, idle_age=0, priority=90,ip,reg0=0/0x1 actions=resubmit(,20)
- cookie=0x23050006, duration=11.038s, table=10, n_packets=0, n_bytes=0, idle_age=11, priority=0 actions=drop
+ cookie=0x23050004, duration=14.538s, table=10, n_packets=2, n_bytes=196, idle_age=5, priority=100,ip,reg0=0x1/0x1 actions=resubmit(,20)
+ cookie=0x23050005, duration=14.538s, table=10, n_packets=2, n_bytes=196, idle_age=5, priority=90,ip,reg0=0/0x1 actions=resubmit(,20)
+ cookie=0x23050006, duration=14.538s, table=10, n_packets=0, n_bytes=0, idle_age=14, priority=0 actions=drop
 ```
 
 That is Chassis A's table 10. Chassis B's table 10, read at the same moment, shows the identical shape:
@@ -712,9 +714,9 @@ That is Chassis A's table 10. Chassis B's table 10, read at the same moment, sho
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-int table=10
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x23050004, duration=10.537s, table=10, n_packets=2, n_bytes=196, idle_age=0, priority=100,ip,reg0=0x1/0x1 actions=resubmit(,20)
- cookie=0x23050005, duration=10.537s, table=10, n_packets=2, n_bytes=196, idle_age=0, priority=90,ip,reg0=0/0x1 actions=resubmit(,20)
- cookie=0x23050006, duration=10.537s, table=10, n_packets=0, n_bytes=0, idle_age=10, priority=0 actions=drop
+ cookie=0x23050004, duration=12.036s, table=10, n_packets=2, n_bytes=196, idle_age=5, priority=100,ip,reg0=0x1/0x1 actions=resubmit(,20)
+ cookie=0x23050005, duration=12.036s, table=10, n_packets=2, n_bytes=196, idle_age=5, priority=90,ip,reg0=0/0x1 actions=resubmit(,20)
+ cookie=0x23050006, duration=12.036s, table=10, n_packets=0, n_bytes=0, idle_age=12, priority=0 actions=drop
 ```
 
 On Chassis A, the two ICMP echo requests entered locally on port 1 and set bit 0, matching the set-bit rule; the two echo replies arrived through the tunnel on port 10 with a fresh zero register, matching the clear-bit rule. On Chassis B, the roles are exactly reversed: the two echo replies are its own local traffic and set bit 0 there, while the two echo requests arrive through the tunnel with a fresh zero register on Chassis B's independent pipeline. Each chassis computed `reg0` entirely on its own; nothing about Chassis A's `reg0` value informed Chassis B's.
@@ -723,10 +725,10 @@ Chassis B's tunnel-ingress datapath entry corroborates this:
 
 ```bash
 $ sudo ovs-appctl dpctl/dump-flows -m | grep 'in_port(genev_sys_6081)'
-ufid:d4ae8eb9-7f06-498e-97d0-8ab57ea5a943, recirc_id(0),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.250,dst=10.99.99.249,ttl=0/0,flags(-df-csum+key)),in_port(genev_sys_6081),skb_mark(0/0),ct_state(0/0),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:00/00:00:00:00:00:00,dst=00:00:00:00:00:0b),eth_type(0x0800),ipv4(src=0.0.0.0/0.0.0.0,dst=0.0.0.0/0.0.0.0,proto=0/0,tos=0/0,ttl=0/0,frag=no), packets:1, bytes:98, used:0.724s, dp:ovs, actions:b-br
+ufid:69c24faf-e98e-45d4-8677-5e5a44e2cab3, recirc_id(0),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.250,dst=10.99.99.249,ttl=0/0,flags(-df-csum+key)),in_port(genev_sys_6081),skb_mark(0/0),ct_state(0/0),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:00/00:00:00:00:00:00,dst=00:00:00:00:00:0b),eth_type(0x0800),ipv4(src=0.0.0.0/0.0.0.0,dst=0.0.0.0/0.0.0.0,proto=0/0,tos=0/0,ttl=0/0,frag=no), packets:1, bytes:98, used:9.536s, dp:ovs, actions:b-br
 ```
 
-This cached entry reports one packet hit, not two, even though the synchronized OpenFlow rule above reports two. That is not a discrepancy: the first request created the cache entry through a slow-path miss and was credited directly during that translation, exactly as Lab 23, Experiment 4, explained; only the second request hit the already-installed cached entry. The decoded key carries VNI `0x2a`, that is, decimal 42; no numbered register appears anywhere in it.
+This cached entry reports one packet hit, not two, even though the synchronized OpenFlow rule above reports two. That is not a discrepancy: the first request created the cache entry through a slow-path miss and was credited directly during that translation, exactly as Lab 22, Experiment 4, explained; only the second request hit the already-installed cached entry. The decoded key carries VNI `0x2a`, that is, decimal 42; no numbered register appears anywhere in it.
 
 Evidence type: bidirectional live ping, synchronized OpenFlow counters read on both chassis, and a full Chassis B tunnel-ingress datapath entry. Packet loss, any local or remote selected-rule total other than 2 after both waits, loss of VNI `0x2a` from the decoded key, or a direct numbered-register key field, would disprove the prediction.
 
@@ -788,6 +790,18 @@ cookie=0x23060011,table=0,priority=100,ip,in_port=1 actions=load:0x12345678->NXM
 cookie=0x23060012,table=0,priority=0 actions=drop
 EOF
 $ sudo ovs-appctl dpctl/del-flows
+```
+
+Capture the raw underlay bytes for this phase before sending the packet, so the negative control has direct wire evidence, not only a receiver-side rule count. Run this on Chassis B, listening for Geneve's destination port on the underlay interface, backgrounded so it captures the packet the next command sends from Chassis A:
+
+```bash
+$ sudo timeout 8 tcpdump -nn -vv -XX -c 1 -i ens36 'udp dst port 6081' >/tmp/lab23_geneve_wire_negative.raw 2>&1 &
+$ sleep 0.5
+```
+
+On Chassis A:
+
+```bash
 $ sudo ip netns exec ns-a ping -c 1 -W 1 10.0.0.20
 PING 10.0.0.20 (10.0.0.20) 56(84) bytes of data.
 
@@ -795,18 +809,38 @@ PING 10.0.0.20 (10.0.0.20) 56(84) bytes of data.
 1 packets transmitted, 0 received, 100% packet loss, time 0ms
 ```
 
-The failed ping is expected: both receiver rules on Chassis B deliberately drop after counting, so success or failure of the ping itself is not the evidence here, only which rule counted the packet.
+The failed ping is expected: both receiver rules on Chassis B deliberately drop after counting, so success or failure of the ping itself is not the evidence here, only which rule counted the packet and what the wire actually carried. Back on Chassis B, wait for the backgrounded capture and read it:
 
 ```bash
+$ wait
+$ cat /tmp/lab23_geneve_wire_negative.raw
+tcpdump: listening on ens36, link-type EN10MB (Ethernet), snapshot length 262144 bytes
+14:09:13.997592 IP (tos 0x0, ttl 64, id 15654, offset 0, flags [DF], proto UDP (17), length 134)
+    10.99.99.250.13781 > 10.99.99.249.6081: [no cksum] Geneve, Flags [none], vni 0x2a
+	IP (tos 0x0, ttl 64, id 47280, offset 0, flags [DF], proto ICMP (1), length 84)
+    10.0.0.10 > 10.0.0.20: ICMP echo request, id 826, seq 1, length 64
+	0x0000:  000c 29a8 409b 000c 299d fe1f 0800 4500  ..).@...).....E.
+	0x0010:  0086 3d26 4000 4011 2088 0a63 63fa 0a63  ..=&@.@....cc..c
+	0x0020:  63f9 35d5 17c1 0072 0000 0000 6558 0000  c.5....r....eX..
+	0x0030:  2a00 0000 0000 000b 0000 0000 000a 0800  *...............
+	0x0040:  4500 0054 b8b0 4000 4001 6ddb 0a00 000a  E..T..@.@.m.....
+	0x0050:  0a00 0014 0800 d924 033a 0001 8a38 776a  .......$.:...8wj
+	0x0060:  0000 0000 5b2a 0000 0000 0000 1011 1213  ....[*..........
+	0x0070:  1415 1617 1819 1a1b 1c1d 1e1f 2021 2223  .............!"#
+	0x0080:  2425 2627 2829 2a2b 2c2d 2e2f 3031 3233  $%&'()*+,-./0123
+	0x0090:  3435 3637                                4567
+1 packet captured
+1 packet received by filter
+0 packets dropped by kernel
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-int table=10
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x23060004, duration=2.020s, table=10, n_packets=0, n_bytes=0, idle_age=2, priority=200,ip,reg0=0x12345678 actions=drop
- cookie=0x23060005, duration=2.020s, table=10, n_packets=1, n_bytes=98, idle_age=1, priority=100,ip,reg0=0 actions=drop
- cookie=0x23060006, duration=2.020s, table=10, n_packets=0, n_bytes=0, idle_age=2, priority=0 actions=drop
+ cookie=0x23060004, duration=29.068s, table=10, n_packets=0, n_bytes=0, idle_age=29, priority=200,ip,reg0=0x12345678 actions=drop
+ cookie=0x23060005, duration=29.068s, table=10, n_packets=1, n_bytes=98, idle_age=13, priority=100,ip,reg0=0 actions=drop
+ cookie=0x23060006, duration=29.068s, table=10, n_packets=0, n_bytes=0, idle_age=29, priority=0 actions=drop
 ```
 
-The receiving zero rule counted the packet. Setting the sender's register alone did not create a Geneve option; nothing on the wire carried `0x12345678`.
+The raw underlay capture is direct wire evidence for the negative control, not only an inference from a receiver-side counter. `tcpdump` decodes `Geneve, Flags [none], vni 0x2a` with no options list at all, and the bytes at offset `0x0030` confirm it: `2a00 0000` is the VNI field with its flags byte, and the very next byte begins the inner Ethernet frame's payload, with nothing between them. Setting the sender's register alone produced a Geneve header with a VNI and nothing else; there is no option TLV on the wire to decode, because none was requested. The receiving zero rule counted the packet, consistent with that absence: nothing on the wire carried `0x12345678`.
 
 Positive phase. Clear the receiver's cache again first, on Chassis B:
 
@@ -824,6 +858,18 @@ cookie=0x23060021,table=0,priority=100,ip,in_port=1 actions=load:0x12345678->NXM
 cookie=0x23060022,table=0,priority=0 actions=drop
 EOF
 $ sudo ovs-appctl dpctl/del-flows
+```
+
+Capture the raw underlay bytes for this phase too, the positive symmetric counterpart to the negative phase's capture above. On Chassis B:
+
+```bash
+$ sudo timeout 8 tcpdump -nn -vv -XX -c 1 -i ens36 'udp dst port 6081' >/tmp/lab23_geneve_wire_positive.raw 2>&1 &
+$ sleep 0.5
+```
+
+On Chassis A:
+
+```bash
 $ sudo ip netns exec ns-a ping -c 1 -W 1 10.0.0.20
 PING 10.0.0.20 (10.0.0.20) 56(84) bytes of data.
 
@@ -831,17 +877,49 @@ PING 10.0.0.20 (10.0.0.20) 56(84) bytes of data.
 1 packets transmitted, 0 received, 100% packet loss, time 0ms
 ```
 
+Back on Chassis B:
+
+```bash
+$ wait
+$ cat /tmp/lab23_geneve_wire_positive.raw
+tcpdump: listening on ens36, link-type EN10MB (Ethernet), snapshot length 262144 bytes
+14:09:43.566964 IP (tos 0x0, ttl 64, id 21878, offset 0, flags [DF], proto UDP (17), length 142)
+    10.99.99.250.13781 > 10.99.99.249.6081: [no cksum] Geneve, Flags [C], vni 0x2a, options [class Experimental (0xffff) type 0x80(C) len 8 data 12345678]
+	IP (tos 0x0, ttl 64, id 50320, offset 0, flags [DF], proto ICMP (1), length 84)
+    10.0.0.10 > 10.0.0.20: ICMP echo request, id 55609, seq 1, length 64
+	0x0000:  000c 29a8 409b 000c 299d fe1f 0800 4500  ..).@...).....E.
+	0x0010:  008e 5576 4000 4011 0830 0a63 63fa 0a63  ..Uv@.@..0.cc..c
+	0x0020:  63f9 35d5 17c1 007a 0000 0240 6558 0000  c.5....z...@eX..
+	0x0030:  2a00 ffff 8001 1234 5678 0000 0000 000b  *......4Vx......
+	0x0040:  0000 0000 000a 0800 4500 0054 c490 4000  ........E..T..@.
+	0x0050:  4001 61fb 0a00 000a 0a00 0014 0800 3873  @.a...........8s
+	0x0060:  d939 0001 a738 776a 0000 0000 00dc 0800  .9...8wj........
+	0x0070:  0000 0000 1011 1213 1415 1617 1819 1a1b  ................
+	0x0080:  1c1d 1e1f 2021 2223 2425 2627 2829 2a2b  .....!"#$%&'()*+
+	0x0090:  2c2d 2e2f 3031 3233 3435 3637            ,-./01234567
+1 packet captured
+1 packet received by filter
+0 packets dropped by kernel
+```
+
+This is the direct wire counterpart to the decoded key read later in this experiment. `tcpdump` decodes `Geneve, Flags [C], vni 0x2a, options [class Experimental (0xffff) type 0x80(C) len 8 data 12345678]`, and the bytes at offset `0x0030` confirm every field of that decode: `2a00` is the VNI plus flags, `ffff` is the option class, `8001` packs the option type and its four-byte length, and `1234 5678` is the value itself, sitting on the wire exactly where the sender's `move` action placed it. Compare this against the negative phase's capture above: the only structural difference between the two captures is the presence of these eight additional option bytes, which is exactly the one thing the positive phase's pipeline added.
+
 Now the reason both caches had to be cleared, because this is worth seeing rather than being told.
 
 Run the same transition again, but flush only the sender as you might reasonably assume is enough, and read the receiver's counters:
 
 ```bash
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-int
- cookie=0x23060001, table=0, n_packets=1, n_bytes=98, idle_age=39, priority=200,ip,tun_metadata0=0x12345678,in_port=10 actions=move:NXM_NX_TUN_METADATA0[0..31]->NXM_NX_REG0[],resubmit(,10)
- cookie=0x23060002, table=0, n_packets=4, n_bytes=392, idle_age=1, priority=100,ip,in_port=10 actions=resubmit(,10)
+OFPST_FLOW reply (OF1.5) (xid=0x2):
+ cookie=0x23060001, duration=17.215s, table=0, n_packets=0, n_bytes=0, idle_age=17, priority=200,ip,tun_metadata0=0x12345678,in_port=10 actions=move:NXM_NX_TUN_METADATA0[0..31]->NXM_NX_REG0[],resubmit(,10)
+ cookie=0x23060002, duration=17.215s, table=0, n_packets=2, n_bytes=196, idle_age=6, priority=100,ip,in_port=10 actions=resubmit(,10)
+ cookie=0x23060003, duration=17.215s, table=0, n_packets=0, n_bytes=0, idle_age=17, priority=0 actions=drop
+ cookie=0x23060004, duration=17.215s, table=10, n_packets=0, n_bytes=0, idle_age=17, priority=200,ip,reg0=0x12345678 actions=drop
+ cookie=0x23060005, duration=17.215s, table=10, n_packets=2, n_bytes=196, idle_age=6, priority=100,ip,reg0=0 actions=drop
+ cookie=0x23060006, duration=17.215s, table=10, n_packets=0, n_bytes=0, idle_age=17, priority=0 actions=drop
 ```
 
-The mapped rule sits at `idle_age=39`, meaning it has not matched anything for thirty-nine seconds, while the unmapped fall-through has just absorbed the packet. The option was on the wire. The receiver ignored it.
+The mapped rule sits at `idle_age=17`, meaning it has not matched anything for seventeen seconds, while the unmapped fall-through has just absorbed two packets at `idle_age=6`. The option was on the wire. The receiver ignored it.
 
 The cause is in the receiver's datapath cache. Ask what the cached entry installed during the negative phase actually matches on:
 
@@ -856,33 +934,37 @@ There is a second reason this trap is nastier than it looks. Cached entries age 
 
 Deleting datapath flows on both chassis before each phase removes the dependency. Skipping it on one side does not reliably fail, which is exactly why it is dangerous.
 
-Chassis B now shows one packet matched on the mapped path:
+Now clear the receiver's cache and send one more ping from Chassis A to prove the fix. Chassis B now shows one packet matched on the mapped path:
 
 ```bash
+$ sudo ovs-appctl dpctl/del-flows
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-int table=0
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x23060001, duration=4.024s, table=0, n_packets=1, n_bytes=98, idle_age=1, priority=200,ip,tun_metadata0=0x12345678,in_port=10 actions=move:NXM_NX_TUN_METADATA0[0..31]->NXM_NX_REG0[],resubmit(,10)
- cookie=0x23060002, duration=4.024s, table=0, n_packets=1, n_bytes=98, idle_age=3, priority=100,ip,in_port=10 actions=resubmit(,10)
- cookie=0x23060003, duration=4.024s, table=0, n_packets=0, n_bytes=0, idle_age=4, priority=0 actions=drop
+ cookie=0x23060001, duration=36.077s, table=0, n_packets=1, n_bytes=98, idle_age=1, priority=200,ip,tun_metadata0=0x12345678,in_port=10 actions=move:NXM_NX_TUN_METADATA0[0..31]->NXM_NX_REG0[],resubmit(,10)
+ cookie=0x23060002, duration=36.077s, table=0, n_packets=2, n_bytes=196, idle_age=25, priority=100,ip,in_port=10 actions=resubmit(,10)
+ cookie=0x23060003, duration=36.077s, table=0, n_packets=0, n_bytes=0, idle_age=36, priority=0 actions=drop
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-int table=10
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x23060004, duration=4.037s, table=10, n_packets=1, n_bytes=98, idle_age=1, priority=200,ip,reg0=0x12345678 actions=drop
- cookie=0x23060005, duration=4.037s, table=10, n_packets=1, n_bytes=98, idle_age=3, priority=100,ip,reg0=0 actions=drop
- cookie=0x23060006, duration=4.037s, table=10, n_packets=0, n_bytes=0, idle_age=4, priority=0 actions=drop
+ cookie=0x23060004, duration=36.097s, table=10, n_packets=1, n_bytes=98, idle_age=1, priority=200,ip,reg0=0x12345678 actions=drop
+ cookie=0x23060005, duration=36.097s, table=10, n_packets=2, n_bytes=196, idle_age=25, priority=100,ip,reg0=0 actions=drop
+ cookie=0x23060006, duration=36.097s, table=10, n_packets=0, n_bytes=0, idle_age=36, priority=0 actions=drop
 $ sudo ovs-appctl dpctl/dump-flows -m
-ufid:abbf5481-dfeb-4729-aa75-9a429e209cbe, recirc_id(0),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.250,dst=10.99.99.249,ttl=0/0,geneve({class=0xffff,type=0x80,len=4,0x12345678}),flags(-df-csum+key)),in_port(genev_sys_6081),skb_mark(0/0),ct_state(0/0),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:00/00:00:00:00:00:00,dst=00:00:00:00:00:00/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=0.0.0.0/0.0.0.0,dst=0.0.0.0/0.0.0.0,proto=0/0,tos=0/0,ttl=0/0,frag=no), packets:0, bytes:0, used:never, dp:ovs, actions:drop
+ufid:6c8cd212-0f3e-41e3-b695-0dda0a62dca3, recirc_id(0),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.250,dst=10.99.99.249,ttl=0/0,geneve({class=0xffff,type=0x80,len=4,0x12345678}),flags(-df-csum+key)),in_port(genev_sys_6081),skb_mark(0/0),ct_state(0/0),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:00/00:00:00:00:00:00,dst=00:00:00:00:00:00/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=0.0.0.0/0.0.0.0,dst=0.0.0.0/0.0.0.0,proto=0/0,tos=0/0,ttl=0/0,frag=no), packets:0, bytes:0, used:never, dp:ovs, actions:drop
 ```
 
 The `geneve` key with its full option structure, `class=0xffff,type=0x80,len=4,0x12345678`, is direct runtime evidence that this exact class, type, and four-byte value crossed the wire. The receiver then explicitly constructed new local register state from those received bytes; the sender's original register was never itself transported, only the bytes the sender chose to copy into the mapped field.
 
 Evidence type: one live packet in each control phase, synchronized receiver counters, and a full received datapath tunnel key for the positive control. A nonzero receiver register in the negative phase, failure of the mapped match and reconstructed register in the positive phase, or absence of the exact option bytes from the datapath key, would disprove the prediction.
 
-Remove experiment flows and the TLV mapping on both hosts before continuing:
+Remove experiment flows and the TLV mapping on both hosts before continuing. Do not delete the mapping while any installed flow still references `tun_metadata0`: remove those flows first, wait for the revalidator to finish acting on their removal, and clear the datapath cache so no cached entry still depends on the mapped field either. Only then delete the mapping itself.
+
+On Chassis A:
 
 ```bash
 $ sudo ovs-ofctl -O OpenFlow15 del-flows br-int
 $ sudo ovs-appctl revalidator/wait
+$ sudo ovs-appctl dpctl/del-flows
 $ sudo ovs-ofctl -O OpenFlow15 del-tlv-map br-int
 $ sudo ovs-ofctl -O OpenFlow15 dump-tlv-map br-int
 NXT_TLV_TABLE_REPLY (OF1.5) (xid=0x2):
@@ -893,6 +975,25 @@ NXT_TLV_TABLE_REPLY (OF1.5) (xid=0x2):
   class  type  length  match field
  ------  ----  ------  --------------
 ```
+
+On Chassis B:
+
+```bash
+$ sudo ovs-ofctl -O OpenFlow15 del-flows br-int
+$ sudo ovs-appctl revalidator/wait
+$ sudo ovs-appctl dpctl/del-flows
+$ sudo ovs-ofctl -O OpenFlow15 del-tlv-map br-int
+$ sudo ovs-ofctl -O OpenFlow15 dump-tlv-map br-int
+NXT_TLV_TABLE_REPLY (OF1.5) (xid=0x2):
+ max option space=256 max fields=64
+ allocated option space=0
+
+ mapping table:
+  class  type  length  match field
+ ------  ----  ------  --------------
+```
+
+Both hosts report a clean deletion, with `allocated option space` back to 0 and an empty mapping table. A prior independent assessment of an earlier version of this material reported `del-tlv-map` returning `NXTTMFC_INVALID_TLV_DEL` in this exact spot; this replay's own explanation is that the earlier attempt deleted the mapping while a flow, or a cached datapath entry produced from one, still referenced `tun_metadata0`. Removing the referencing flow, waiting for the revalidator, and clearing the datapath cache before the deletion, in that order, is what produces the clean result shown here on both chassis.
 
 ## Experiment 7: several flags in one register
 
@@ -960,7 +1061,7 @@ Megaflow: recirc_id=0,eth,icmp,in_port=1,dl_dst=00:00:00:00:00:0b,nw_ecn=0,nw_fr
 Datapath actions: set(tunnel(tun_id=0x2a,dst=10.99.99.249,ttl=64,tp_dst=6081,flags(df|key))),3
 ```
 
-The mask `0x2` tests only bit 1. Register values in production pipelines can also represent scalar identifiers, copied ports, zone numbers, hashes, or other derived values; a register is not inherently a row of independent flags, that is simply the pattern this and Lab 23's Experiment 5 chose to demonstrate because it is the pattern most likely to trip up a beginner who has not seen it before.
+The mask `0x2` tests only bit 1. Register values in production pipelines can also represent scalar identifiers, copied ports, zone numbers, hashes, or other derived values; a register is not inherently a row of independent flags, that is simply the pattern this and Lab 22's Experiment 5 chose to demonstrate because it is the pattern most likely to trip up a beginner who has not seen it before.
 
 Evidence type: complete realistic TCP SYN and ICMP `ofproto/trace` simulations. A TCP value other than 3, an ICMP value other than 1, or an incomplete tunnel datapath action, would disprove the prediction.
 
@@ -1038,12 +1139,12 @@ Run the two directions. First, A originates toward B:
 ```bash
 $ sudo ip netns exec ns-a ping -c 2 -W 1 10.0.0.20
 PING 10.0.0.20 (10.0.0.20) 56(84) bytes of data.
-64 bytes from 10.0.0.20: icmp_seq=1 ttl=64 time=1.48 ms
-64 bytes from 10.0.0.20: icmp_seq=2 ttl=64 time=1.32 ms
+64 bytes from 10.0.0.20: icmp_seq=1 ttl=64 time=1.55 ms
+64 bytes from 10.0.0.20: icmp_seq=2 ttl=64 time=1.04 ms
 
 --- 10.0.0.20 ping statistics ---
 2 packets transmitted, 2 received, 0% packet loss, time 1002ms
-rtt min/avg/max/mdev = 1.316/1.399/1.482/0.083 ms
+rtt min/avg/max/mdev = 1.038/1.292/1.547/0.254 ms
 ```
 
 Then, unsolicited, B originates toward A:
@@ -1053,7 +1154,7 @@ $ sudo ip netns exec ns-b ping -c 2 -W 1 10.0.0.10
 PING 10.0.0.10 (10.0.0.10) 56(84) bytes of data.
 
 --- 10.0.0.10 ping statistics ---
-2 packets transmitted, 0 received, 100% packet loss, time 1032ms
+2 packets transmitted, 0 received, 100% packet loss, time 1024ms
 ```
 
 Synchronize before reading final counters. Chassis A:
@@ -1062,13 +1163,13 @@ Synchronize before reading final counters. Chassis A:
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-int table=20
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x23080006, duration=8.529s, table=20, n_packets=3, n_bytes=294, idle_age=2, priority=120,ct_state=+est+trk,ip actions=resubmit(,30)
- cookie=0x23080007, duration=8.529s, table=20, n_packets=1, n_bytes=98, idle_age=3, priority=110,ct_state=+new+trk,ip,reg0=0x1/0x1 actions=ct(commit,zone=1001),resubmit(,30)
- cookie=0x23080008, duration=8.529s, table=20, n_packets=0, n_bytes=0, idle_age=8, priority=100,ct_state=+inv+trk,ip actions=drop
- cookie=0x23080009, duration=8.529s, table=20, n_packets=2, n_bytes=196, idle_age=1, priority=10,ip actions=drop
- cookie=0x2308000a, duration=8.529s, table=20, n_packets=0, n_bytes=0, idle_age=8, priority=0 actions=drop
+ cookie=0x23080006, duration=27.579s, table=20, n_packets=3, n_bytes=294, idle_age=16, priority=120,ct_state=+est+trk,ip actions=resubmit(,30)
+ cookie=0x23080007, duration=27.579s, table=20, n_packets=1, n_bytes=98, idle_age=17, priority=110,ct_state=+new+trk,ip,reg0=0x1/0x1 actions=ct(commit,zone=1001),resubmit(,30)
+ cookie=0x23080008, duration=27.579s, table=20, n_packets=0, n_bytes=0, idle_age=27, priority=100,ct_state=+inv+trk,ip actions=drop
+ cookie=0x23080009, duration=27.579s, table=20, n_packets=2, n_bytes=196, idle_age=6, priority=10,ip actions=drop
+ cookie=0x2308000a, duration=27.579s, table=20, n_packets=0, n_bytes=0, idle_age=27, priority=0 actions=drop
 $ sudo ovs-appctl dpctl/dump-conntrack zone=1001
-icmp,orig=(src=10.0.0.10,dst=10.0.0.20,id=46387,type=8,code=0),reply=(src=10.0.0.20,dst=10.0.0.10,id=46387,type=0,code=0),zone=1001
+icmp,orig=(src=10.0.0.10,dst=10.0.0.20,id=50329,type=8,code=0),reply=(src=10.0.0.20,dst=10.0.0.10,id=50329,type=0,code=0),zone=1001
 ```
 
 Chassis B:
@@ -1077,20 +1178,20 @@ Chassis B:
 $ sudo ovs-appctl revalidator/wait
 $ sudo ovs-ofctl -O OpenFlow15 dump-flows br-int table=20
 OFPST_FLOW reply (OF1.5) (xid=0x6):
- cookie=0x23080006, duration=8.029s, table=20, n_packets=3, n_bytes=294, idle_age=2, priority=120,ct_state=+est+trk,ip actions=resubmit(,30)
- cookie=0x23080007, duration=8.029s, table=20, n_packets=1, n_bytes=98, idle_age=3, priority=115,ct_state=+new+trk,icmp,reg0=0/0x1 actions=ct(commit,zone=2001),resubmit(,30)
- cookie=0x23080008, duration=8.029s, table=20, n_packets=2, n_bytes=196, idle_age=1, priority=110,ct_state=+new+trk,ip,reg0=0x1/0x1 actions=ct(commit,zone=2001),resubmit(,30)
- cookie=0x23080009, duration=8.029s, table=20, n_packets=0, n_bytes=0, idle_age=8, priority=100,ct_state=+inv+trk,ip actions=drop
- cookie=0x2308000a, duration=8.029s, table=20, n_packets=0, n_bytes=0, idle_age=8, priority=10,ip actions=drop
- cookie=0x2308000b, duration=8.029s, table=20, n_packets=0, n_bytes=0, idle_age=8, priority=0 actions=drop
+ cookie=0x23080006, duration=24.060s, table=20, n_packets=3, n_bytes=294, idle_age=16, priority=120,ct_state=+est+trk,ip actions=resubmit(,30)
+ cookie=0x23080007, duration=24.060s, table=20, n_packets=1, n_bytes=98, idle_age=17, priority=115,ct_state=+new+trk,icmp,reg0=0/0x1 actions=ct(commit,zone=2001),resubmit(,30)
+ cookie=0x23080008, duration=24.060s, table=20, n_packets=2, n_bytes=196, idle_age=6, priority=110,ct_state=+new+trk,ip,reg0=0x1/0x1 actions=ct(commit,zone=2001),resubmit(,30)
+ cookie=0x23080009, duration=24.060s, table=20, n_packets=0, n_bytes=0, idle_age=24, priority=100,ct_state=+inv+trk,ip actions=drop
+ cookie=0x2308000a, duration=24.060s, table=20, n_packets=0, n_bytes=0, idle_age=24, priority=10,ip actions=drop
+ cookie=0x2308000b, duration=24.060s, table=20, n_packets=0, n_bytes=0, idle_age=24, priority=0 actions=drop
 $ sudo ovs-appctl dpctl/dump-conntrack zone=2001
-icmp,orig=(src=10.0.0.10,dst=10.0.0.20,id=46387,type=8,code=0),reply=(src=10.0.0.20,dst=10.0.0.10,id=46387,type=0,code=0),zone=2001
-icmp,orig=(src=10.0.0.20,dst=10.0.0.10,id=17546,type=8,code=0),reply=(src=10.0.0.10,dst=10.0.0.20,id=17546,type=0,code=0),zone=2001
+icmp,orig=(src=10.0.0.20,dst=10.0.0.10,id=34508,type=8,code=0),reply=(src=10.0.0.10,dst=10.0.0.20,id=34508,type=0,code=0),zone=2001
+icmp,orig=(src=10.0.0.10,dst=10.0.0.20,id=50329,type=8,code=0),reply=(src=10.0.0.20,dst=10.0.0.10,id=50329,type=0,code=0),zone=2001
 ```
 
-Walk through what each chassis stored. Chassis A committed exactly one connection to zone 1001: its own outbound ICMP request toward B, which its policy explicitly permits as locally originated new traffic. Chassis A's generic priority-10 drop rule absorbed B's two unsolicited requests without ever committing them, which is why the second ping failed completely. Read the counters above carefully here, because the obvious guess is wrong: the `+inv+trk` rule shows `n_packets=0` and never fired at all. B's requests were not invalid. They were well formed, correctly tracked, and simply not permitted by A's policy, so they fell through to the catch-all drop. Conntrack invalidity means something narrower than unauthorized, and this capture is a good place to fix that distinction in your head. Chassis B's zone 2001, in contrast, holds two entries: A's permitted request, admitted through the inbound-service rule at priority 115, and one entry for B's own outbound attempts, admitted through the local-origin rule at priority 110. The ICMP identifiers are dynamic values assigned by the originating host's kernel; do not expect them to match a different run.
+Walk through what each chassis stored. Chassis A committed exactly one connection to zone 1001: its own outbound ICMP request toward B, which its policy explicitly permits as locally originated new traffic. Chassis A's generic priority-10 drop rule absorbed B's two unsolicited requests without ever committing them, which is why the second ping failed completely. Read the counters above carefully here, because the obvious guess is wrong: the `+inv+trk` rule shows `n_packets=0` and never fired at all. B's requests were not invalid. They were well formed, correctly tracked, and simply not permitted by A's policy, so they fell through to the catch-all drop. Conntrack invalidity means something narrower than unauthorized, and this capture is a good place to fix that distinction in your head. Chassis B's zone 2001, in contrast, holds two entries: B's own outbound attempts, admitted through the local-origin rule at priority 110, with identifier `id=34508`, and A's permitted request, admitted through the inbound-service rule at priority 115, with identifier `id=50329`. The ICMP identifiers are dynamic values assigned by the originating host's kernel; do not expect them to match a different run.
 
-The relationship between two numbers in this capture is the lesson worth extracting. B's local-origin rule at priority 110 counted `n_packets=2`, but zone 2001 holds only one B-originated entry, the one with `id=17546`. Those numbers are both correct and they are not in tension. Both of B's echo requests came from a single `ping -c 2` invocation, so the kernel assigned them one ICMP identifier, and an ICMP conntrack tuple is keyed on that identifier. Two packets therefore matched the rule twice and resolved to one connection. A rule counter counts packets; a conntrack dump counts connections. Whenever those two disagree, ask which one you actually meant to measure before assuming something went wrong. The ICMP conntrack key handling is at `datapath/conntrack.c:648-662`, `lib/conntrack-icmp.c:49-63`, and `lib/conntrack.c:969-993`.
+The relationship between two numbers in this capture is the lesson worth extracting. B's local-origin rule at priority 110 counted `n_packets=2`, but zone 2001 holds only one B-originated entry, the one with `id=34508`. Those numbers are both correct and they are not in tension. Both of B's echo requests came from a single `ping -c 2` invocation, so the kernel assigned them one ICMP identifier, and an ICMP conntrack tuple is keyed on that identifier. Two packets therefore matched the rule twice and resolved to one connection. A rule counter counts packets; a conntrack dump counts connections. Whenever those two disagree, ask which one you actually meant to measure before assuming something went wrong. The ICMP conntrack key handling is at `datapath/conntrack.c:216-228` (`__ovs_ct_update_key_orig_tp`, the kernel datapath's ICMP identifier extraction) and `lib/conntrack.c:1687-1755` (`extract_l4_icmp`, the userspace datapath's equivalent, which assigns `key->src.icmp_id = key->dst.icmp_id = icmp->icmp_fields.echo.id` for an echo request or reply).
 
 Remote chassis have entirely independent conntrack tables; nothing here means state traveled through the Geneve tunnel. The two zone-specific dumps above are evidence of what each chassis independently decided to store, given its own local policy, not evidence of any state synchronization between them.
 
@@ -1182,12 +1283,12 @@ If the following dump on Chassis B returns nothing at all, the kernel datapath h
 Chassis B full datapath output retains actions:
 
 ```bash
-$ sudo ovs-appctl dpctl/dump-flows -m | sudo tee /tmp/lab24_keys.txt
-ufid:969fe144-7c87-4c6e-babd-b76c71e93809, recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(b-br),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:00/00:00:00:00:00:00,dst=00:00:00:00:00:00/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=0.0.0.0/0.0.0.0,dst=0.0.0.0/0.0.0.0,proto=0/0,tos=0/0,ttl=0/0,frag=no), packets:0, bytes:0, used:never, dp:ovs, actions:ct(zone=2001),recirc(0x2)
-ufid:4df0b24c-f14a-4e75-beea-e2aee686d37c, recirc_id(0x1),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.250,dst=10.99.99.249,ttl=0/0,flags(-df-csum+key)),in_port(genev_sys_6081),skb_mark(0/0),ct_state(0x21/0x23),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:00/00:00:00:00:00:00,dst=00:00:00:00:00:0b),eth_type(0x0800),ipv4(src=0.0.0.0/0.0.0.0,dst=0.0.0.0/0.0.0.0,proto=1,tos=0/0,ttl=0/0,frag=no),icmp(type=0/0,code=0/0), packets:0, bytes:0, used:never, dp:ovs, actions:ct(commit,zone=2001),b-br
-ufid:26bf0c23-2839-4077-999c-d00db4bf4034, recirc_id(0x2),dp_hash(0/0),skb_priority(0/0),in_port(b-br),skb_mark(0/0),ct_state(0x22/0x22),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:00/00:00:00:00:00:00,dst=00:00:00:00:00:0a),eth_type(0x0800),ipv4(src=0.0.0.0/0.0.0.0,dst=0.0.0.0/0.0.0.0,proto=0/0,tos=0/0x3,ttl=0/0,frag=no), packets:0, bytes:0, used:never, dp:ovs, actions:set(tunnel(tun_id=0x2a,dst=10.99.99.250,ttl=64,tp_dst=6081,flags(df|key))),genev_sys_6081
-ufid:aefc143e-5725-4544-a037-7c325ca4a130, recirc_id(0),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.250,dst=10.99.99.249,ttl=0/0,flags(-df-csum+key)),in_port(genev_sys_6081),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:00/00:00:00:00:00:00,dst=00:00:00:00:00:00/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=0.0.0.0/0.0.0.0,dst=0.0.0.0/0.0.0.0,proto=0/0,tos=0/0,ttl=0/0,frag=no), packets:0, bytes:0, used:never, dp:ovs, actions:ct(zone=2001),recirc(0x1)
-$ sudo grep -c 'reg0' /tmp/lab24_keys.txt || true
+$ sudo ovs-appctl dpctl/dump-flows -m | sudo tee /tmp/lab23_keys.txt
+ufid:8b73a694-ca07-4432-adcc-0688c26e7f39, recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(b-br),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:00/00:00:00:00:00:00,dst=00:00:00:00:00:00/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=0.0.0.0/0.0.0.0,dst=0.0.0.0/0.0.0.0,proto=0/0,tos=0/0,ttl=0/0,frag=no), packets:0, bytes:0, used:never, dp:ovs, actions:ct(zone=2001),recirc(0xbf5a)
+ufid:c247a190-05f4-42e9-a15a-48d88d9982ed, recirc_id(0xbf5a),dp_hash(0/0),skb_priority(0/0),in_port(b-br),skb_mark(0/0),ct_state(0x22/0x22),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:00/00:00:00:00:00:00,dst=00:00:00:00:00:0a),eth_type(0x0800),ipv4(src=0.0.0.0/0.0.0.0,dst=0.0.0.0/0.0.0.0,proto=0/0,tos=0/0x3,ttl=0/0,frag=no), packets:0, bytes:0, used:never, dp:ovs, actions:set(tunnel(tun_id=0x2a,dst=10.99.99.250,ttl=64,tp_dst=6081,flags(df|key))),genev_sys_6081
+ufid:8baea730-2f7f-4847-a3ba-5247b7c405b3, recirc_id(0xbf59),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.250,dst=10.99.99.249,ttl=0/0,flags(-df-csum+key)),in_port(genev_sys_6081),skb_mark(0/0),ct_state(0x21/0x23),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:00/00:00:00:00:00:00,dst=00:00:00:00:00:0b),eth_type(0x0800),ipv4(src=0.0.0.0/0.0.0.0,dst=0.0.0.0/0.0.0.0,proto=1,tos=0/0,ttl=0/0,frag=no),icmp(type=0/0,code=0/0), packets:0, bytes:0, used:never, dp:ovs, actions:ct(commit,zone=2001),b-br
+ufid:69c24faf-e98e-45d4-8677-5e5a44e2cab3, recirc_id(0),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.250,dst=10.99.99.249,ttl=0/0,flags(-df-csum+key)),in_port(genev_sys_6081),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:00/00:00:00:00:00:00,dst=00:00:00:00:00:00/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=0.0.0.0/0.0.0.0,dst=0.0.0.0/0.0.0.0,proto=0/0,tos=0/0,ttl=0/0,frag=no), packets:0, bytes:0, used:never, dp:ovs, actions:ct(zone=2001),recirc(0xbf59)
+$ sudo grep -c 'reg0' /tmp/lab23_keys.txt || true
 0
 ```
 
@@ -1210,46 +1311,46 @@ State walk: enable DEBUG logging on both chassis, immediately before this one ex
 Enable DEBUG on both chassis, saving the exact prior state first so it can be restored precisely at teardown. Chassis A:
 
 ```bash
-$ sudo ovs-appctl vlog/list | awk '$1=="ofproto_dpif_upcall" || $1=="ofproto_dpif_xlate" || $1=="dpif" {print $1 "=" $4} $1=="dpif" {rate=($0 ~ /rate limiting disabled/) ? "disabled" : "enabled"} END {print "dpif_rate_limit=" rate}' | sudo tee /tmp/lab24_vlog_state
+$ sudo ovs-appctl vlog/list | awk '$1=="ofproto_dpif_upcall" || $1=="ofproto_dpif_xlate" || $1=="dpif" {print $1 "=" $4} $1=="dpif" {rate=($0 ~ /rate limiting disabled/) ? "disabled" : "enabled"} END {print "dpif_rate_limit=" rate}' | sudo tee /tmp/lab23_vlog_state
 dpif=INFO
 ofproto_dpif_upcall=INFO
 ofproto_dpif_xlate=INFO
 dpif_rate_limit=enabled
-$ sudo chmod 600 /tmp/lab24_vlog_state
+$ sudo chmod 600 /tmp/lab23_vlog_state
 $ sudo ovs-appctl vlog/set ofproto_dpif_upcall:file:dbg
 $ sudo ovs-appctl vlog/set ofproto_dpif_xlate:file:dbg
 $ sudo ovs-appctl vlog/set dpif:file:dbg
 $ sudo ovs-appctl vlog/disable-rate-limit dpif
 ```
 
-Chassis B, the same commands, and note that the saved value is not the same:
+Chassis B, the same commands:
 
 ```bash
-$ sudo ovs-appctl vlog/list | awk '$1=="ofproto_dpif_upcall" || $1=="ofproto_dpif_xlate" || $1=="dpif" {print $1 "=" $4} $1=="dpif" {rate=($0 ~ /rate limiting disabled/) ? "disabled" : "enabled"} END {print "dpif_rate_limit=" rate}' | sudo tee /tmp/lab24_vlog_state
+$ sudo ovs-appctl vlog/list | awk '$1=="ofproto_dpif_upcall" || $1=="ofproto_dpif_xlate" || $1=="dpif" {print $1 "=" $4} $1=="dpif" {rate=($0 ~ /rate limiting disabled/) ? "disabled" : "enabled"} END {print "dpif_rate_limit=" rate}' | sudo tee /tmp/lab23_vlog_state
 dpif=INFO
 ofproto_dpif_upcall=INFO
 ofproto_dpif_xlate=INFO
-dpif_rate_limit=disabled
+dpif_rate_limit=enabled
 ```
 
-This host had already had `dpif` rate limiting disabled by earlier work and never had it turned back on. That is exactly why the teardown restores from this file rather than resetting to a default: a teardown that assumed "enabled" would silently change a setting this host was deliberately left with. Save what is there, restore what you saved.
+Both hosts happened to already have `dpif` rate limiting enabled in this run, so both saved files read the same. That is not guaranteed in general, which is exactly why the teardown restores from this file rather than assuming a shared default: on a host where an earlier session had left rate limiting disabled and never restored it, a teardown that assumed "enabled" would silently change a setting that host was deliberately left with. Save what is there, restore what you saved, on each chassis independently.
 
 Rate limiting matters here for a specific reason. The `dpif` module shares one rate-limit bucket, and the records this experiment needs are the same records the revalidator's routine bookkeeping produces in bulk. With the limiter active the install lines you are trying to capture are the ones most likely to be dropped, so the capture can come back short while the switch behaved perfectly.
 
-Record log device, inode, size, and line mark on each chassis before generating traffic, and save the mark to a file rather than reading it off the screen. This matters more than it looks. The line count below is a property of this host at this moment: on the machine these captures came from, Chassis B's log stood at 949325 lines, and on earlier runs of the same lab on the same host it stood at 918114 and then 947855. Typing a number you read in a document slices tens of thousands of unrelated lines and silently reports the wrong answer. Save it, then use the saved value.
+Record log device, inode, size, and line mark on each chassis before generating traffic, and save the mark to a file rather than reading it off the screen. This matters more than it looks. The line count below is a property of this host at this moment: on the machine these captures came from, Chassis B's log stood at 956688 lines, and on earlier runs of the same lab on the same host it stood at other, differing counts entirely. Typing a number you read in a document slices tens of thousands of unrelated lines and silently reports the wrong answer. Save it, then use the saved value.
 
 Chassis A:
 
 ```bash
 $ sudo stat -Lc '%d:%i %s %n' /var/log/openvswitch/ovs-vswitchd.log
-64768:5129 26422 /var/log/openvswitch/ovs-vswitchd.log
+64768:5129 548906 /var/log/openvswitch/ovs-vswitchd.log
 $ sudo wc -l /var/log/openvswitch/ovs-vswitchd.log
-238 /var/log/openvswitch/ovs-vswitchd.log
-$ sudo sh -c "wc -l < /var/log/openvswitch/ovs-vswitchd.log | tr -d ' ' > /tmp/lab24_log_mark"
-$ sudo stat -Lc '%d:%i' /var/log/openvswitch/ovs-vswitchd.log | sudo tee /tmp/lab24_log_inode
+5277 /var/log/openvswitch/ovs-vswitchd.log
+$ sudo sh -c "wc -l < /var/log/openvswitch/ovs-vswitchd.log | tr -d ' ' > /tmp/lab23_log_mark"
+$ sudo stat -Lc '%d:%i' /var/log/openvswitch/ovs-vswitchd.log | sudo tee /tmp/lab23_log_inode
 64768:5129
-$ sudo cat /tmp/lab24_log_mark
-238
+$ sudo cat /tmp/lab23_log_mark
+5277
 ```
 
 The printed count and the saved count are the same number. Save it anyway, because every later command in this experiment reads the file rather than the number, which is what makes the procedure portable to a host whose log is a different length.
@@ -1258,17 +1359,17 @@ Chassis B:
 
 ```bash
 $ sudo stat -Lc '%d:%i %s %n' /var/log/openvswitch/ovs-vswitchd.log
-64768:1763 92419380 /var/log/openvswitch/ovs-vswitchd.log
+64768:1763 93372494 /var/log/openvswitch/ovs-vswitchd.log
 $ sudo wc -l /var/log/openvswitch/ovs-vswitchd.log
-949325 /var/log/openvswitch/ovs-vswitchd.log
-$ sudo sh -c "wc -l < /var/log/openvswitch/ovs-vswitchd.log | tr -d ' ' > /tmp/lab24_log_mark"
-$ sudo stat -Lc '%d:%i' /var/log/openvswitch/ovs-vswitchd.log | sudo tee /tmp/lab24_log_inode
+956688 /var/log/openvswitch/ovs-vswitchd.log
+$ sudo sh -c "wc -l < /var/log/openvswitch/ovs-vswitchd.log | tr -d ' ' > /tmp/lab23_log_mark"
+$ sudo stat -Lc '%d:%i' /var/log/openvswitch/ovs-vswitchd.log | sudo tee /tmp/lab23_log_inode
 64768:1763
-$ sudo cat /tmp/lab24_log_mark
-949325
+$ sudo cat /tmp/lab23_log_mark
+956688
 ```
 
-Your number here will not be 949325, and the gap between the two hosts is the point: 238 lines against nearly a million. It is whatever your Chassis B log happens to contain, and the reason for saving it is that nothing downstream needs to know.
+Your number here will not be 956688, and the gap between the two hosts is the point: 5277 lines against nearly a million. It is whatever your Chassis B log happens to contain, and the reason for saving it is that nothing downstream needs to know.
 
 Delete old datapath flows and exact zones on both chassis, then send one ping from A. Chassis A:
 
@@ -1278,71 +1379,71 @@ $ sudo ovs-appctl dpctl/flush-conntrack zone=1001
 $ sudo ovs-appctl revalidator/wait
 $ sudo ip netns exec ns-a ping -c 1 -W 3 10.0.0.20
 PING 10.0.0.20 (10.0.0.20) 56(84) bytes of data.
-64 bytes from 10.0.0.20: icmp_seq=1 ttl=64 time=2.30 ms
+64 bytes from 10.0.0.20: icmp_seq=1 ttl=64 time=1.57 ms
 
 --- 10.0.0.20 ping statistics ---
 1 packets transmitted, 1 received, 0% packet loss, time 0ms
-rtt min/avg/max/mdev = 2.298/2.298/2.298/0.000 ms
+rtt min/avg/max/mdev = 1.573/1.573/1.573/0.000 ms
 ```
 
 Verify the same inode before reading beyond the mark, so an unrelated log rotation cannot silently invalidate the line boundary. Do not verify it by eye: save the inode alongside the mark and compare programmatically, so the check either passes or fails rather than being narrated.
 
 ```bash
 $ sudo stat -Lc '%d:%i %s %n' /var/log/openvswitch/ovs-vswitchd.log
-64768:5129 77255 /var/log/openvswitch/ovs-vswitchd.log
-$ sudo sh -c 'test "$(stat -Lc %d:%i /var/log/openvswitch/ovs-vswitchd.log)" = "$(cat /tmp/lab24_log_inode)" && echo "inode unchanged: the mark is still valid" || echo "ROTATED: discard the mark and start again"'
+64768:5129 592282 /var/log/openvswitch/ovs-vswitchd.log
+$ sudo sh -c 'test "$(stat -Lc %d:%i /var/log/openvswitch/ovs-vswitchd.log)" = "$(cat /tmp/lab23_log_inode)" && echo "inode unchanged: the mark is still valid" || echo "ROTATED: discard the mark and start again"'
 inode unchanged: the mark is still valid
 ```
 
-That command prints one of exactly two sentences, and you act on whichever it prints. The size grew from 26422 to 77255, which is consistent with appends rather than rotation or truncation. Chassis B, the same check:
+That command prints one of exactly two sentences, and you act on whichever it prints. The size grew from 548906 to 592282, which is consistent with appends rather than rotation or truncation. Chassis B, the same check:
 
 ```bash
 $ sudo stat -Lc '%d:%i %s %n' /var/log/openvswitch/ovs-vswitchd.log
-64768:1763 92468305 /var/log/openvswitch/ovs-vswitchd.log
-$ sudo sh -c 'test "$(stat -Lc %d:%i /var/log/openvswitch/ovs-vswitchd.log)" = "$(cat /tmp/lab24_log_inode)" && echo "inode unchanged: the mark is still valid" || echo "ROTATED: discard the mark and start again"'
+64768:1763 93417491 /var/log/openvswitch/ovs-vswitchd.log
+$ sudo sh -c 'test "$(stat -Lc %d:%i /var/log/openvswitch/ovs-vswitchd.log)" = "$(cat /tmp/lab23_log_inode)" && echo "inode unchanged: the mark is still valid" || echo "ROTATED: discard the mark and start again"'
 inode unchanged: the mark is still valid
 ```
 
 Chassis A raw, full-action lines:
 
 ```bash
-$ sudo sh -c "awk -v m=\$(cat /tmp/lab24_log_mark) 'NR>m' /var/log/openvswitch/ovs-vswitchd.log | grep 'put\[create\]' > /tmp/lab24_log_A.raw"
-$ sudo cat /tmp/lab24_log_A.raw
-2026-08-08T07:53:46.303Z|00009|dpif(handler112)|DBG|system@ovs-system: put[create] ufid:e1fe4d10-39d1-4b58-9e20-328819ee80f9 recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(zone=1001),recirc(0x10)
-2026-08-08T07:53:46.303Z|00002|dpif(handler110)|DBG|system@ovs-system: put[create] ufid:8e952a1d-2f7a-45df-8a9a-9dec4130cc79 recirc_id(0x10),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0x21/0x23),ct_zone(0x3e9/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tos=0/0x3,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(commit,zone=1001),set(tunnel(tun_id=0x2a,dst=10.99.99.249,ttl=64,tp_dst=6081,flags(df|key))),3
-2026-08-08T07:53:46.305Z|00002|dpif(handler113)|DBG|system@ovs-system: put[create] ufid:6728ecc5-4dc1-4db5-93d3-687a0b1d7f73 recirc_id(0),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.249,dst=10.99.99.250,ttl=64/0,tp_src=47008/0,tp_dst=6081/0,flags(-df-csum+key)),in_port(3),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:ct(zone=1001),recirc(0x11)
-2026-08-08T07:53:46.305Z|00002|dpif(handler111)|DBG|system@ovs-system: put[create] ufid:6d9693f1-af08-4ff4-8f65-65622e7d300a recirc_id(0x11),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.249,dst=10.99.99.250,ttl=64/0,tp_src=47008/0,tp_dst=6081/0,flags(-df-csum+key)),in_port(3),skb_mark(0/0),ct_state(0x2a/0x22),ct_zone(0x3e9/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:2
-$ sudo grep -c reg0 /tmp/lab24_log_A.raw || true
+$ sudo sh -c "awk -v m=\$(cat /tmp/lab23_log_mark) 'NR>m' /var/log/openvswitch/ovs-vswitchd.log | grep 'put\[create\]' > /tmp/lab23_log_A.raw"
+$ sudo cat /tmp/lab23_log_A.raw
+2026-08-08T14:15:57.237Z|00002|dpif(handler195)|DBG|system@ovs-system: put[create] ufid:e1fe4d10-39d1-4b58-9e20-328819ee80f9 recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(zone=1001),recirc(0x2b)
+2026-08-08T14:15:57.237Z|00002|dpif(handler197)|DBG|system@ovs-system: put[create] ufid:30710e03-8bfd-47dd-8d7d-09914fecac53 recirc_id(0x2b),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0x21/0x23),ct_zone(0x3e9/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tos=0/0x3,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(commit,zone=1001),set(tunnel(tun_id=0x2a,dst=10.99.99.249,ttl=64,tp_dst=6081,flags(df|key))),3
+2026-08-08T14:15:57.238Z|00005|dpif(handler195)|DBG|system@ovs-system: put[create] ufid:6728ecc5-4dc1-4db5-93d3-687a0b1d7f73 recirc_id(0),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.249,dst=10.99.99.250,ttl=64/0,tp_src=47008/0,tp_dst=6081/0,flags(-df-csum+key)),in_port(3),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:ct(zone=1001),recirc(0x2c)
+2026-08-08T14:15:57.238Z|00005|dpif(handler197)|DBG|system@ovs-system: put[create] ufid:6589ab61-144f-4c55-9d64-d39c28d9bbd2 recirc_id(0x2c),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.249,dst=10.99.99.250,ttl=64/0,tp_src=47008/0,tp_dst=6081/0,flags(-df-csum+key)),in_port(3),skb_mark(0/0),ct_state(0x2a/0x22),ct_zone(0x3e9/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:2
+$ sudo grep -c reg0 /tmp/lab23_log_A.raw || true
 0
 ```
 
 Now assert the semantic roles rather than a record count. Each `grep -qF` prints nothing and returns zero when the role is present, so a silent run is a passing run:
 
 ```bash
-$ sudo grep -qF 'actions:ct(zone=1001),recirc' /tmp/lab24_log_A.raw
-$ sudo grep -qF 'actions:ct(commit,zone=1001),set(tunnel(tun_id=0x2a,dst=10.99.99.249' /tmp/lab24_log_A.raw
-$ sudo grep -qF 'actions:2' /tmp/lab24_log_A.raw
+$ sudo grep -qF 'actions:ct(zone=1001),recirc' /tmp/lab23_log_A.raw
+$ sudo grep -qF 'actions:ct(commit,zone=1001),set(tunnel(tun_id=0x2a,dst=10.99.99.249' /tmp/lab23_log_A.raw
+$ sudo grep -qF 'actions:2' /tmp/lab23_log_A.raw
 ```
 
 Chassis B raw, full-action lines:
 
 ```bash
-$ sudo sh -c "awk -v m=\$(cat /tmp/lab24_log_mark) 'NR>m' /var/log/openvswitch/ovs-vswitchd.log | grep 'put\[create\]' > /tmp/lab24_log_B.raw"
-$ sudo cat /tmp/lab24_log_B.raw
-2026-08-08T07:53:46.333Z|00009|dpif(handler909)|DBG|system@ovs-system: put[create] ufid:69c24faf-e98e-45d4-8677-5e5a44e2cab3 recirc_id(0),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.250,dst=10.99.99.249,ttl=64/0,tp_src=13781/0,tp_dst=6081/0,flags(-df-csum+key)),in_port(3),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(zone=2001),recirc(0x6723)
-2026-08-08T07:53:46.333Z|00002|dpif(handler910)|DBG|system@ovs-system: put[create] ufid:b1f57589-5653-4ab6-9c63-d286f0e7f4a8 recirc_id(0x6723),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.250,dst=10.99.99.249,ttl=64/0,tp_src=13781/0,tp_dst=6081/0,flags(-df-csum+key)),in_port(3),skb_mark(0/0),ct_state(0x21/0x23),ct_zone(0x7d1/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1,tos=0/0,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(commit,zone=2001),2
-2026-08-08T07:53:46.333Z|00002|dpif(handler908)|DBG|system@ovs-system: put[create] ufid:8b73a694-ca07-4432-adcc-0688c26e7f39 recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:ct(zone=2001),recirc(0x6724)
-2026-08-08T07:53:46.334Z|00002|dpif(handler912)|DBG|system@ovs-system: put[create] ufid:17153a26-6c6f-453b-9e79-d38aa86384e3 recirc_id(0x6724),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0x2a/0x22),ct_zone(0x7d1/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0x3,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:set(tunnel(tun_id=0x2a,dst=10.99.99.250,ttl=64,tp_dst=6081,flags(df|key))),3
-$ sudo grep -c reg0 /tmp/lab24_log_B.raw || true
+$ sudo sh -c "awk -v m=\$(cat /tmp/lab23_log_mark) 'NR>m' /var/log/openvswitch/ovs-vswitchd.log | grep 'put\[create\]' > /tmp/lab23_log_B.raw"
+$ sudo cat /tmp/lab23_log_B.raw
+2026-08-08T14:15:57.222Z|00002|dpif(handler1305)|DBG|system@ovs-system: put[create] ufid:69c24faf-e98e-45d4-8677-5e5a44e2cab3 recirc_id(0),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.250,dst=10.99.99.249,ttl=64/0,tp_src=13781/0,tp_dst=6081/0,flags(-df-csum+key)),in_port(3),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(zone=2001),recirc(0xbf5b)
+2026-08-08T14:15:57.222Z|00005|dpif(handler1305)|DBG|system@ovs-system: put[create] ufid:e0fae9ca-7ff8-487a-a31d-ebb05fa3e7ea recirc_id(0xbf5b),dp_hash(0/0),skb_priority(0/0),tunnel(tun_id=0x2a,src=10.99.99.250,dst=10.99.99.249,ttl=64/0,tp_src=13781/0,tp_dst=6081/0,flags(-df-csum+key)),in_port(3),skb_mark(0/0),ct_state(0x21/0x23),ct_zone(0x7d1/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0a/00:00:00:00:00:00,dst=00:00:00:00:00:0b),eth_type(0x0800),ipv4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1,tos=0/0,ttl=64/0,frag=no),icmp(type=8/0,code=0/0), actions:ct(commit,zone=2001),2
+2026-08-08T14:15:57.222Z|00008|dpif(handler1305)|DBG|system@ovs-system: put[create] ufid:8b73a694-ca07-4432-adcc-0688c26e7f39 recirc_id(0),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0/0x20),ct_zone(0/0),ct_mark(0/0),ct_label(0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a/00:00:00:00:00:00),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:ct(zone=2001),recirc(0xbf5c)
+2026-08-08T14:15:57.222Z|00011|dpif(handler1305)|DBG|system@ovs-system: put[create] ufid:17286c60-a73a-4675-acb9-0eecdefa88d8 recirc_id(0xbf5c),dp_hash(0/0),skb_priority(0/0),in_port(2),skb_mark(0/0),ct_state(0x2a/0x22),ct_zone(0x7d1/0),ct_mark(0/0),ct_label(0/0),ct_tuple4(src=10.0.0.10/0.0.0.0,dst=10.0.0.20/0.0.0.0,proto=1/0,tp_src=8/0,tp_dst=0/0),eth(src=00:00:00:00:00:0b/00:00:00:00:00:00,dst=00:00:00:00:00:0a),eth_type(0x0800),ipv4(src=10.0.0.20/0.0.0.0,dst=10.0.0.10/0.0.0.0,proto=1/0,tos=0/0x3,ttl=64/0,frag=no),icmp(type=0/0,code=0/0), actions:set(tunnel(tun_id=0x2a,dst=10.99.99.250,ttl=64,tp_dst=6081,flags(df|key))),3
+$ sudo grep -c reg0 /tmp/lab23_log_B.raw || true
 0
 ```
 
 Chassis B's role assertions are not the same three strings, and the difference is worth pausing on:
 
 ```bash
-$ sudo grep -qF 'actions:ct(zone=2001),recirc' /tmp/lab24_log_B.raw
-$ sudo grep -qF 'actions:ct(commit,zone=2001),2' /tmp/lab24_log_B.raw
-$ sudo grep -qF 'actions:set(tunnel(tun_id=0x2a,dst=10.99.99.250' /tmp/lab24_log_B.raw
+$ sudo grep -qF 'actions:ct(zone=2001),recirc' /tmp/lab23_log_B.raw
+$ sudo grep -qF 'actions:ct(commit,zone=2001),2' /tmp/lab23_log_B.raw
+$ sudo grep -qF 'actions:set(tunnel(tun_id=0x2a,dst=10.99.99.250' /tmp/lab23_log_B.raw
 ```
 
 On Chassis A the commit and the tunnel output are one record, `actions:ct(commit,zone=1001),set(tunnel(...)),3`, and the local delivery is a bare `actions:2` belonging to the returning reply. On Chassis B the commit and the local delivery are one record, `actions:ct(commit,zone=2001),2`, and the tunnel output belongs to the reply. There is no bare `actions:2` anywhere in the Chassis B file. That asymmetry is not noise: it follows directly from which side originated the connection. A is where the request enters from a local port and leaves through the tunnel; B is where the request arrives from the tunnel and is delivered locally. Asserting the same three strings on both hosts, as an earlier version of this experiment did, silently fails on B while the switch is behaving exactly as intended.
@@ -1371,7 +1472,7 @@ If a supposedly empty secure bridge forwards traffic, inspect fail mode, control
 
 If counters are lower than the number of packets sent, run `revalidator/wait` before drawing any conclusion. If stateful policy behaves as established on what should be a fresh test, delete stale datapath flows and flush only the lab's exact conntrack zone.
 
-If `ovs-appctl dpctl/dump-flows -m` returns nothing at all, even immediately after traffic that you know reached the bridge, and `ovs-appctl dpctl/show` reports `flows: 0` alongside a `missed` counter that keeps climbing, the kernel datapath has stopped installing megaflows after repeated bridge and flow churn on this testbed. This is an environmental issue with this lab host, observed and reproduced live on both chassis during the preparation of this document, not a defect in the OpenFlow or conntrack mechanism being taught. The recovery is `sudo /usr/share/openvswitch/scripts/ovs-ctl restart`, which reloads the datapath cleanly. Be clear about what that costs you, because the restart is not free. Bridge, port, and tunnel configuration lives in OVSDB and survives, so the topology comes back. The OpenFlow rules you installed with `ovs-ofctl add-flows` do not live in OVSDB and are not restored: expect an empty flow table afterward and plan to reinstall the experiment's pipeline from your own notes. DEBUG logging is also reset to defaults, so if Experiment 10 was in progress you must re-enable it, and `/tmp/lab24_vlog_state` will still hold the values saved before the restart, which are now stale. Re-run the experiment's flush-and-traffic sequence after the restart before drawing any conclusion from a dump that was empty before it.
+If `ovs-appctl dpctl/dump-flows -m` returns nothing at all, even immediately after traffic that you know reached the bridge, and `ovs-appctl dpctl/show` reports `flows: 0` alongside a `missed` counter that keeps climbing, the kernel datapath has stopped installing megaflows after repeated bridge and flow churn on this testbed. This is an environmental issue with this lab host, observed and reproduced live on both chassis during the preparation of this document, not a defect in the OpenFlow or conntrack mechanism being taught. The recovery is `sudo /usr/share/openvswitch/scripts/ovs-ctl restart`, which reloads the datapath cleanly. Be clear about what that costs you, because the restart is not free. Bridge, port, and tunnel configuration lives in OVSDB and survives, so the topology comes back. The OpenFlow rules you installed with `ovs-ofctl add-flows` do not live in OVSDB and are not restored: expect an empty flow table afterward and plan to reinstall the experiment's pipeline from your own notes. DEBUG logging is also reset to defaults, so if Experiment 10 was in progress you must re-enable it, and `/tmp/lab23_vlog_state` will still hold the values saved before the restart, which are now stale. Re-run the experiment's flush-and-traffic sequence after the restart before drawing any conclusion from a dump that was empty before it.
 
 One discipline point about when to reach for that restart. It is a recovery step for a wedged host, not a step inside an experiment. If the datapath goes quiet in the middle of a capture, stop first and preserve what you have: the OpenFlow dumps, `dpctl/show`, the conntrack dumps, the DEBUG marks and post-mark log slices, the daemon journal, and the OVSDB state. A restart mutates datapath and logging state, so restarting before you have collected that evidence destroys the only record of the failure you were about to diagnose. Collect, then restart, then rebuild the experiment from its first command.
 
@@ -1408,8 +1509,8 @@ $ sudo ip netns del ns-b
 Restore the captured logging state on each chassis rather than assuming a default of INFO. This loop accepts only the expected module names and previously saved levels, and refuses anything else:
 
 ```bash
-$ while IFS='=' read -r key value; do case "$key" in ofproto_dpif_upcall|ofproto_dpif_xlate|dpif) case "$value" in OFF|EMER|ERR|WARN|INFO|DBG) sudo ovs-appctl vlog/set "$key:file:${value,,}" ;; *) echo "invalid saved level" >&2; exit 1 ;; esac ;; dpif_rate_limit) case "$value" in enabled) sudo ovs-appctl vlog/enable-rate-limit dpif ;; disabled) sudo ovs-appctl vlog/disable-rate-limit dpif ;; *) echo "invalid saved rate state" >&2; exit 1 ;; esac ;; *) echo "unexpected saved key" >&2; exit 1 ;; esac; done < <(sudo cat /tmp/lab24_vlog_state)
-$ sudo rm -f /tmp/lab24_vlog_state /tmp/lab24_keys.txt /tmp/lab24_log_A.raw /tmp/lab24_log_B.raw /tmp/lab24_log_mark /tmp/lab24_log_inode
+$ while IFS='=' read -r key value; do case "$key" in ofproto_dpif_upcall|ofproto_dpif_xlate|dpif) case "$value" in OFF|EMER|ERR|WARN|INFO|DBG) sudo ovs-appctl vlog/set "$key:file:${value,,}" ;; *) echo "invalid saved level" >&2; exit 1 ;; esac ;; dpif_rate_limit) case "$value" in enabled) sudo ovs-appctl vlog/enable-rate-limit dpif ;; disabled) sudo ovs-appctl vlog/disable-rate-limit dpif ;; *) echo "invalid saved rate state" >&2; exit 1 ;; esac ;; *) echo "unexpected saved key" >&2; exit 1 ;; esac; done < <(sudo cat /tmp/lab23_vlog_state)
+$ sudo rm -f /tmp/lab23_vlog_state /tmp/lab23_keys.txt /tmp/lab23_log_A.raw /tmp/lab23_log_B.raw /tmp/lab23_log_mark /tmp/lab23_log_inode
 $ sudo ovs-appctl vlog/list | grep -E '^(dpif|ofproto_dpif_upcall|ofproto_dpif_xlate) '
 dpif               OFF        ERR       INFO
 ofproto_dpif_upcall   OFF        ERR       INFO
@@ -1431,7 +1532,7 @@ $ ip link show dev a-br
 Device "a-br" does not exist.
 $ ip link show dev gnv0
 Device "gnv0" does not exist.
-$ test ! -e /tmp/lab24_vlog_state -a ! -e /tmp/lab24_keys.txt -a ! -e /tmp/lab24_log_A.raw -a ! -e /tmp/lab24_log_B.raw -a ! -e /tmp/lab24_log_mark; echo $?
+$ test ! -e /tmp/lab23_vlog_state -a ! -e /tmp/lab23_keys.txt -a ! -e /tmp/lab23_log_A.raw -a ! -e /tmp/lab23_log_B.raw -a ! -e /tmp/lab23_log_mark; echo $?
 0
 ```
 
@@ -1448,11 +1549,11 @@ $ ip link show dev b-br
 Device "b-br" does not exist.
 $ ip link show dev gnv0
 Device "gnv0" does not exist.
-$ test ! -e /tmp/lab24_vlog_state -a ! -e /tmp/lab24_keys.txt -a ! -e /tmp/lab24_log_A.raw -a ! -e /tmp/lab24_log_B.raw -a ! -e /tmp/lab24_log_mark; echo $?
+$ test ! -e /tmp/lab23_vlog_state -a ! -e /tmp/lab23_keys.txt -a ! -e /tmp/lab23_log_A.raw -a ! -e /tmp/lab23_log_B.raw -a ! -e /tmp/lab23_log_mark; echo $?
 0
 ```
 
-The exact Lab 24 bridges, namespaces, veths, Geneve ports, mapped options, zone entries, DEBUG settings, and temporary files are gone on both chassis. This is not a claim that either whole host is pristine, for the same reason the baseline never claimed that either.
+The exact Lab 23 bridges, namespaces, veths, Geneve ports, mapped options, zone entries, DEBUG settings, and temporary files are gone on both chassis. This is not a claim that either whole host is pristine, for the same reason the baseline never claimed that either.
 
 ## Review questions
 

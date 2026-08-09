@@ -29,6 +29,8 @@ lpt[1-9].*
 .env
 .env.*
 !.env.example
+.claude/settings.local.json
+.claude/scheduled_tasks.lock
 node_modules/
 .next/
 dist/
