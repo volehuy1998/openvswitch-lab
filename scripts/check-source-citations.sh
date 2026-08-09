@@ -81,20 +81,23 @@ else
     files="$(collect_staged_files)"
 fi
 
-python3 - "$mode" "$ovs_src" $files <<'PYTHON_PROGRAM'
+repo_root="$(git rev-parse --show-toplevel 2>/dev/null || pwd)"
+
+python3 - "$mode" "$ovs_src" "$repo_root" $files <<'PYTHON_PROGRAM'
 import os
 import re
 import sys
 
 mode = sys.argv[1]
 ovs_src = sys.argv[2]
-targets = sys.argv[3:]
+repo_root = sys.argv[3]
+targets = sys.argv[4:]
 
 have_tree = os.path.isdir(ovs_src)
 
 # Extensions that name a file in the OVS source tree. Anything else in
 # backticks is prose, a command, or a repository-internal path.
-SOURCE_EXT = r'(?:c|h|py|at|xml|rst|man|in)'
+SOURCE_EXT = r'(?:c|h|py|at|xml|rst|man|in|sh|ac|am|m4)'
 
 # A citation that still carries a line number, with or without the opening
 # backtick, with or without a range. This is the form being retired.
@@ -127,28 +130,47 @@ def report_warning(path, lineno, message, detail=''):
     warnings.append((path, lineno, message, detail))
 
 
-def prose_lines(path):
-    """Yield (lineno, text) for every line outside a fenced code block.
+def prose_paragraphs(path):
+    """Yield (text, linenos) for every paragraph outside a fenced code block.
 
     Captured command output lives inside fences and is never rewritten, so the
     checker must not read it. An unbalanced fence is itself an error, because
     it makes every fence-aware tool disagree about what is prose.
+
+    Paragraphs matter because most labs are hard wrapped at eighty columns, so
+    one sentence, and therefore one citation and the name that anchors it,
+    routinely spans several lines.
     """
     fence = None
+    block = []
     lines = open(path, errors='replace').read().split('\n')
+
     for i, text in enumerate(lines, 1):
         stripped = text.strip()
         marker = re.match(r'^(`{3,}|~{3,})', stripped)
         if marker:
             token = marker.group(1)
             if fence is None:
+                if block:
+                    yield block
+                    block = []
                 fence = token[0] * len(token)
                 continue
-            if stripped[0] == fence[0] and len(token) >= len(fence) and not stripped[len(token):].strip():
+            if stripped[0] == fence[0] and len(token) >= len(fence) \
+                    and not stripped[len(token):].strip():
                 fence = None
                 continue
-        if fence is None:
-            yield i, text
+        if fence is not None:
+            continue
+        if not stripped:
+            if block:
+                yield block
+                block = []
+            continue
+        block.append((i, text))
+
+    if block:
+        yield block
     if fence is not None:
         report_error(path, len(lines), 'unbalanced fenced code block',
                      'a fence is opened and never closed, so prose and captured output cannot be told apart')
@@ -181,11 +203,16 @@ def sentence_around(text, index):
 
 
 def identifiers_in(sentence, exclude):
-    """Backticked identifiers a sentence offers as the anchor for a citation."""
+    """Backticked identifiers a sentence offers as the anchor for a citation.
+
+    A span holding a slash is a path or a command line, not an anchor. Anchors
+    are function names, structure names, macros, schema columns, and quoted
+    statements, none of which contain one.
+    """
     names = []
     for span in BACKTICK_SPAN.finditer(sentence):
         body = span.group(0)[1:-1]
-        if body in exclude:
+        if body in exclude or '/' in body:
             continue
         for name in IDENTIFIER.findall(body):
             if name not in exclude:
@@ -210,25 +237,39 @@ def check_file(path):
     if not path.endswith('.md') or not os.path.isfile(path):
         return
 
-    for lineno, text in prose_lines(path):
+    for block in prose_paragraphs(path):
+        linenos = [n for n, _ in block]
+        text = '\n'.join(t for _, t in block)
+
+        def line_of(offset):
+            return linenos[min(text.count('\n', 0, offset), len(linenos) - 1)]
+
         for match in LINE_CITE.finditer(text):
-            report_error(path, lineno, 'citation carries a line number',
+            report_error(path, line_of(match.start()), 'citation carries a line number',
                          '%s:%s, name the function, structure, macro, or column instead'
                          % (match.group('path'), match.group('line')))
 
         for match in PROSE_LINE.finditer(text):
-            report_error(path, lineno, 'prose refers to a line number',
+            report_error(path, line_of(match.start()), 'prose refers to a line number',
                          '"%s", quote the statement or name its enclosing object instead'
-                         % match.group(0).strip())
+                         % ' '.join(match.group(0).split()))
 
         for match in PATH_CITE.finditer(text):
+            lineno = line_of(match.start())
             rel = match.group('path')
+
+            # A path that resolves inside this repository is a curriculum
+            # cross-reference, not a claim about the OVS source.
+            if os.path.exists(os.path.join(repo_root, rel)):
+                continue
 
             if rel.startswith('/'):
                 report_error(path, lineno, 'absolute source path',
                              '%s, use a path relative to the OVS tree' % rel)
                 continue
-            if '/' not in rel:
+            # A bare file name is unfollowable unless the file really does sit
+            # at the top of the OVS tree, as configure.ac and boot.sh do.
+            if '/' not in rel and have_tree and source_text(rel) is None:
                 report_error(path, lineno, 'source path has no directory',
                              '%s, give the path relative to the OVS tree' % rel)
                 continue
@@ -239,6 +280,11 @@ def check_file(path):
 
             sentence = sentence_around(text, match.start())
             names = identifiers_in(sentence, exclude={rel})
+            # Documentation is anchored by a section title, which reads better
+            # in quotation marks than in backticks.
+            if rel.endswith('.rst'):
+                names += [' '.join(q.split())
+                          for q in re.findall(r'"([^"]{3,80})"', sentence)]
             if not names:
                 report_warning(path, lineno, 'file cited with no named object',
                                '%s, correct only when the whole file is the subject' % rel)
@@ -317,6 +363,15 @@ def resolve_xml(lines, target):
     return 'schema', label, None, None
 
 
+def resolve_m4(lines, target):
+    """Name the autoconf macro that contains a line."""
+    for i in range(min(target, len(lines)) - 1, -1, -1):
+        found = re.match(r'^AC_DEFUN\(\[([A-Za-z_]\w*)\]', lines[i])
+        if found:
+            return 'macro', found.group(1), i + 1, None
+    return None, None, None, None
+
+
 def resolve_at(lines, target):
     for i in range(min(target, len(lines)) - 1, -1, -1):
         found = re.match(r'^AT_SETUP\(\[(.+?)\]\)', lines[i])
@@ -353,6 +408,8 @@ def resolve(spec):
         kind, label, start, end = resolve_at(lines, target)
     elif rel.endswith('.rst'):
         kind, label, start, end = resolve_rst(lines, target)
+    elif rel.endswith('.m4') or rel.endswith('.ac'):
+        kind, label, start, end = resolve_m4(lines, target)
     else:
         kind, label, start, end = resolve_c(lines, target)
 
